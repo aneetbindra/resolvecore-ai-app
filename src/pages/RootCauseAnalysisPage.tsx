@@ -1,7 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  GitBranch,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import type { Complaint, RootCauseCluster } from '../types';
+import type {
+  AnalyticsSummary,
+  Complaint,
+  CrossRelationshipLink,
+  PreventiveAction,
+  RootCauseCluster,
+} from '../types';
 import { ProvenanceLabel } from '../components/StatusIndicators';
 import { RootCauseMap } from '../components/RootCauseMap';
 import type { AppRoute } from '../components/LayoutShell';
@@ -13,6 +26,8 @@ interface ClusterWithComplaints extends RootCauseCluster {
 export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
   const { authFetch } = useAuth();
   const [clusters, setClusters] = useState<ClusterWithComplaints[]>([]);
+  const [preventiveActions, setPreventiveActions] = useState<PreventiveAction[]>([]);
+  const [crossLinks, setCrossLinks] = useState<CrossRelationshipLink[]>([]);
   const [focusedClusterId, setFocusedClusterId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
@@ -28,10 +43,20 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/clusters');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load root cause clusters.');
-      setClusters(data.clusters ?? []);
+      const [cluRes, prevRes, anaRes] = await Promise.all([
+        authFetch('/api/clusters'),
+        authFetch('/api/prevention'),
+        authFetch('/api/analytics'),
+      ]);
+      const [cluData, prevData, anaData] = await Promise.all([
+        cluRes.json(),
+        prevRes.json(),
+        anaRes.json(),
+      ]);
+      if (!cluRes.ok) throw new Error(cluData.error || 'Failed to load root cause clusters.');
+      setClusters(cluData.clusters ?? []);
+      if (prevRes.ok) setPreventiveActions(prevData.preventiveActions ?? []);
+      if (anaRes.ok) setCrossLinks((anaData as AnalyticsSummary).crossRelationships ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load clusters.');
     } finally {
@@ -100,11 +125,11 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center">
         <div>
           <h2 className="font-display text-xl font-bold text-slate-950">
-            Root Cause Intelligence &amp; Relationship Map
+            Root Cause Intelligence &amp; Relationship Engine
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            Visualize cross-site connections between complaints, departments, and root causes, with
-            explicit distinction between AI hypotheses and admin-verified findings.
+            Connect grievances across departments, locations, and time periods while separating AI
+            hypotheses from admin-verified findings.
           </p>
         </div>
 
@@ -123,7 +148,7 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="rounded-lg border border-slate-200 bg-white p-4">
           <p className="text-xs font-medium text-slate-500">Admin-Verified Findings</p>
           <p className="mt-1.5 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
@@ -142,12 +167,19 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
             {alertsCount}
           </p>
         </div>
+        <div className="rounded-lg border border-slate-200 bg-white p-4">
+          <p className="text-xs font-medium text-slate-500">Cross-Dept &amp; Zone Links</p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-slate-950 tabular-nums">
+            {crossLinks.length}
+          </p>
+        </div>
       </div>
 
       {/* Interactive SVG Root Cause Relationship Map */}
       {!loading && clusters.length > 0 && (
         <RootCauseMap
           clusters={clusters}
+          preventiveActions={preventiveActions}
           onSelectCluster={(id) => {
             setFocusedClusterId(id);
             document.getElementById(`cluster-${id}`)?.scrollIntoView({
@@ -156,6 +188,53 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
             });
           }}
         />
+      )}
+
+      {/* Cross-Department, Location & Time-Period Relationship Engine */}
+      {!loading && crossLinks.length > 0 && (
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <div className="mb-4 flex items-center gap-2">
+            <GitBranch className="h-4 w-4 text-slate-700" aria-hidden="true" />
+            <div>
+              <h3 className="font-display text-sm font-semibold text-slate-950">
+                Cross-Department, Location &amp; Temporal Correlations
+              </h3>
+              <p className="text-xs text-slate-500">
+                Automatically surfaced correlations connecting clusters across departments, physical
+                corridors, and overlapping reporting windows.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {crossLinks.map((link) => (
+              <div
+                key={link.id}
+                className="rounded-md border border-slate-200 bg-slate-50 p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-900">
+                    {link.type === 'cross_department'
+                      ? 'Cross-Department Link'
+                      : link.type === 'temporal_spike'
+                      ? 'Temporal Co-Occurrence'
+                      : 'Multi-Zone Propagation'}{' '}
+                    · {link.sourceClusterId}
+                    {link.targetClusterId ? ` ↔ ${link.targetClusterId}` : ''}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                    {link.strengthScore}% link
+                  </span>
+                </div>
+                <p className="mt-1.5 leading-relaxed text-slate-700">{link.summary}</p>
+                <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-slate-500">
+                  <span>Window: {link.timePeriod}</span>
+                  <span>Depts: {link.departments.join(' + ')}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {banner && (
@@ -302,7 +381,7 @@ export function RootCauseAnalysisPage({ onNavigate }: { onNavigate: (route: AppR
                   onClick={() => onNavigate('prevention')}
                   className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                 >
-                  Open Prevention Center
+                  Open Fix Tracker
                 </button>
               </div>
             </article>

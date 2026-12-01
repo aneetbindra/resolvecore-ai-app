@@ -126,6 +126,13 @@ export function EscalationTag({ level }: { level: number }) {
 
 export function PreventionStatusTag({ status }: { status: PreventionStatus }) {
   switch (status) {
+    case 'Verified Effective':
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-900 whitespace-nowrap shrink-0">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+          Verified Effective
+        </span>
+      );
     case 'Implemented':
     case 'Monitoring':
       return (

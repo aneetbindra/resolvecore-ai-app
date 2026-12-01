@@ -24,6 +24,7 @@ export type PreventionStatus =
   | 'In Progress'
   | 'Implemented'
   | 'Monitoring'
+  | 'Verified Effective'
   | 'Ineffective - Recurred';
 
 export interface PublicUser {
@@ -115,6 +116,7 @@ export interface Complaint {
   duplicateMatches?: SimilarComplaintMatch[];
   aiRootCauseHypothesis: string;
   aiConfidence: number;
+  confidenceFactors?: string[];
   analysisSource: AnalysisSource;
   verifiedRootCause?: string;
   isRepeatComplaint: boolean;
@@ -154,12 +156,27 @@ export interface PreventiveAction {
   priority: ComplaintPriority;
   targetDate: string;
   implementedAt?: string;
+  verifiedEffectiveAt?: string;
+  verificationWindowDays?: number;
+  verificationNote?: string;
   preActionComplaints: number;
   postActionComplaints: number;
   effectivenessRate: number;
   recurrenceDetectedAfterAction: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CrossRelationshipLink {
+  id: string;
+  type: 'cross_department' | 'shared_zone' | 'temporal_spike';
+  sourceClusterId: string;
+  targetClusterId?: string;
+  departments: string[];
+  locations: string[];
+  timePeriod: string;
+  strengthScore: number;
+  summary: string;
 }
 
 export interface AppNotification {
@@ -200,6 +217,7 @@ export interface PreSubmitAnalysis {
   rootCauseHypothesis: string;
   recommendedPrevention: string;
   confidence: number;
+  confidenceFactors: string[];
   analysisSource: 'gemini_ai' | 'rule_based';
   notice: string;
   similarComplaints: SimilarComplaintMatch[];
@@ -235,6 +253,7 @@ export interface PredictiveRiskItem {
 }
 
 export interface AnalyticsSummary {
+  aiMode: 'gemini_live' | 'deterministic_nlp';
   kpis: {
     totalComplaints: number;
     resolvedComplaints: number;
@@ -252,6 +271,16 @@ export interface AnalyticsSummary {
     satisfactionPercent: number;
     feedbackCount: number;
   };
+  pesMetrics: {
+    score: number;
+    verifiedEffectiveCount: number;
+    recurredCount: number;
+    monitoringCount: number;
+    totalPreReports: number;
+    totalPostReports: number;
+    formulaNote: string;
+  };
+  crossRelationships: CrossRelationshipLink[];
   sentimentBreakdown: {
     negative: number;
     neutral: number;

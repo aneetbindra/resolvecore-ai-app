@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './auth.ts';
+import { isGeminiConfigured } from './ai.ts';
 import type {
   AnalyticsSummary,
   AppNotification,
   AuditLogEntry,
   Complaint,
   ComplaintCategory,
+  ComplaintHistoryEntry,
+  CrossRelationshipLink,
   DepartmentScorecardRow,
   PredictiveRiskItem,
   PreventiveAction,
@@ -30,7 +34,172 @@ export interface GrievanceDatabase {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
-const DB_FILE = path.join(DATA_DIR, 'grievance-store.json');
+export const SQLITE_DB_PATH = path.join(DATA_DIR, 'grip.db');
+
+let sqliteInstance: DatabaseSync | null = null;
+let cachedDb: GrievanceDatabase | null = null;
+
+function ensureSchema(conn: DatabaseSync): void {
+  conn.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      role TEXT NOT NULL,
+      department TEXT,
+      created_at TEXT NOT NULL,
+      password_hash TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS clusters (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      department TEXT NOT NULL,
+      affected_locations_json TEXT NOT NULL,
+      root_cause_statement TEXT NOT NULL,
+      confidence INTEGER NOT NULL,
+      verification_status TEXT NOT NULL,
+      verified_by TEXT,
+      verified_at TEXT,
+      supporting_evidence_json TEXT NOT NULL,
+      complaint_ids_json TEXT NOT NULL,
+      recurrence_alert INTEGER NOT NULL,
+      recurrence_velocity TEXT NOT NULL,
+      recommended_preventive_action TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS complaints (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      category TEXT NOT NULL,
+      ai_suggested_category TEXT NOT NULL,
+      department TEXT NOT NULL,
+      location TEXT NOT NULL,
+      incident_date TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      status TEXT NOT NULL,
+      submitted_by_id TEXT NOT NULL REFERENCES users(id),
+      submitted_by_name TEXT NOT NULL,
+      submitted_by_email TEXT NOT NULL,
+      is_anonymous INTEGER NOT NULL,
+      tracking_code TEXT,
+      language TEXT NOT NULL,
+      translated_summary TEXT,
+      sentiment TEXT NOT NULL,
+      frustration_score INTEGER NOT NULL,
+      sentiment_signals_json TEXT NOT NULL,
+      affected_people_count INTEGER NOT NULL,
+      requires_immediate_attention INTEGER NOT NULL,
+      is_overdue INTEGER NOT NULL,
+      escalated INTEGER NOT NULL,
+      escalation_level INTEGER NOT NULL,
+      escalation_history_json TEXT NOT NULL,
+      reopen_count INTEGER NOT NULL,
+      unsatisfactory_closure INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolution_notes TEXT,
+      attachment_json TEXT,
+      cluster_id TEXT REFERENCES clusters(id) ON DELETE SET NULL,
+      similarity_score INTEGER,
+      similar_complaint_ids_json TEXT NOT NULL,
+      duplicate_matches_json TEXT,
+      ai_root_cause_hypothesis TEXT NOT NULL,
+      ai_confidence INTEGER NOT NULL,
+      confidence_factors_json TEXT,
+      analysis_source TEXT NOT NULL,
+      verified_root_cause TEXT,
+      is_repeat_complaint INTEGER NOT NULL,
+      feedback_json TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS complaint_history (
+      id TEXT PRIMARY KEY,
+      complaint_id TEXT NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+      timestamp TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      note TEXT NOT NULL,
+      sort_order INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS preventive_actions (
+      id TEXT PRIMARY KEY,
+      cluster_id TEXT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+      cluster_title TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      department TEXT NOT NULL,
+      owner_name TEXT NOT NULL,
+      status TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      target_date TEXT NOT NULL,
+      implemented_at TEXT,
+      verified_effective_at TEXT,
+      verification_window_days INTEGER,
+      verification_note TEXT,
+      pre_action_complaints INTEGER NOT NULL,
+      post_action_complaints INTEGER NOT NULL,
+      effectiveness_rate INTEGER NOT NULL,
+      recurrence_detected_after_action INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      target_role TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      related_id TEXT,
+      read INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      timestamp TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      details TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_complaints_cluster ON complaints(cluster_id);
+    CREATE INDEX IF NOT EXISTS idx_complaints_dept ON complaints(department);
+    CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
+    CREATE INDEX IF NOT EXISTS idx_history_complaint ON complaint_history(complaint_id);
+    CREATE INDEX IF NOT EXISTS idx_prevention_cluster ON preventive_actions(cluster_id);
+  `);
+}
+
+function getSqlite(): DatabaseSync {
+  if (sqliteInstance) return sqliteInstance;
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  sqliteInstance = new DatabaseSync(SQLITE_DB_PATH);
+  ensureSchema(sqliteInstance);
+  return sqliteInstance;
+}
 
 function createSeedDatabase(): GrievanceDatabase {
   const adminUser: StoredUser = {
@@ -127,7 +296,7 @@ function createSeedDatabase(): GrievanceDatabase {
         'GRV-2026-0111',
       ],
       recurrenceAlert: false,
-      recurrenceVelocity: 'Stabilized (0 new reports in 18 days)',
+      recurrenceVelocity: 'Stabilized (0 new reports in 30+ days)',
       recommendedPreventiveAction:
         'Align reverse proxy keep-alive timeout to 300s and enable pre-expiry silent JWT refresh in portal middleware.',
       createdAt: '2026-07-18T11:00:00.000Z',
@@ -220,6 +389,11 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0104', 'GRV-2026-0109'],
       aiRootCauseHypothesis: 'VAV damper actuator stalling under afternoon cooling load.',
       aiConfidence: 92,
+      confidenceFactors: [
+        'Semantic concept anchor: Thermal / HVAC Airflow',
+        'Multi-person impact (14 people affected)',
+        'BMS Zone 2B telemetry alignment',
+      ],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[0].rootCauseStatement,
       isRepeatComplaint: false,
@@ -268,6 +442,10 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0105', 'GRV-2026-0107'],
       aiRootCauseHypothesis: 'Gateway timeout mismatch with IdP silent token refresh.',
       aiConfidence: 90,
+      confidenceFactors: [
+        'Semantic concept anchor: SSO / Portal Session Timeout',
+        'Multi-person impact (25 users affected)',
+      ],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[1].rootCauseStatement,
       isRepeatComplaint: false,
@@ -314,6 +492,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: [],
       aiRootCauseHypothesis: 'Manual paper handoff lacking SLA escalation reminders.',
       aiConfidence: 82,
+      confidenceFactors: ['Semantic concept anchor: Approval & Records Bottleneck'],
       analysisSource: 'rule_based',
       isRepeatComplaint: false,
       feedback: {
@@ -363,6 +542,11 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0101', 'GRV-2026-0109'],
       aiRootCauseHypothesis: 'Shared North Wing VAV actuator stalling during peak load.',
       aiConfidence: 93,
+      confidenceFactors: [
+        'Semantic concept anchor: Thermal / HVAC Airflow',
+        '89% similarity with GRV-2026-0101',
+        'Multi-person operational impact (22 affected)',
+      ],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[0].rootCauseStatement,
       isRepeatComplaint: true,
@@ -406,6 +590,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0102', 'GRV-2026-0107'],
       aiRootCauseHypothesis: 'Proxy idle timeout shorter than IdP refresh interval.',
       aiConfidence: 90,
+      confidenceFactors: ['Semantic concept anchor: SSO / Portal Session Timeout', 'Aligned with CLU-002'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[1].rootCauseStatement,
       isRepeatComplaint: true,
@@ -446,6 +631,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0112', 'GRV-2026-0115'],
       aiRootCauseHypothesis: 'Peak shift-change bottleneck without overflow coach dispatch.',
       aiConfidence: 84,
+      confidenceFactors: ['Semantic concept anchor: Shuttle Capacity & Route Skip', 'Multi-person impact (18 waiting)'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: false,
       feedback: {
@@ -491,6 +677,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0102', 'GRV-2026-0105'],
       aiRootCauseHypothesis: 'Reverse proxy idle timeout mismatch.',
       aiConfidence: 91,
+      confidenceFactors: ['Semantic concept anchor: SSO / Portal Session Timeout', 'Aligned with CLU-002'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[1].rootCauseStatement,
       isRepeatComplaint: true,
@@ -529,8 +716,9 @@ function createSeedDatabase(): GrievanceDatabase {
       clusterId: 'CLU-004',
       similarityScore: 84,
       similarComplaintIds: ['GRV-2026-0113', 'GRV-2026-0116'],
-      aiRootCauseHypothesis: 'PoE switch voltage dip causing controller cache desync.',
+      aiRootCauseHypothesis: 'PoE power voltage dip causing controller cache desync.',
       aiConfidence: 78,
+      confidenceFactors: ['Semantic concept anchor: Badge Reader & Door Access'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: false,
       history: [{ id: 'HIS-108-1', timestamp: '2026-10-04T20:10:00.000Z', actorName: user1.name, actorRole: 'user', action: 'Complaint Registered', note: 'Reported evening badge rejection at South Annex.' }],
@@ -570,6 +758,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0101', 'GRV-2026-0104'],
       aiRootCauseHypothesis: 'North Wing / Building B VAV actuator failure.',
       aiConfidence: 94,
+      confidenceFactors: ['Semantic concept anchor: Thermal / HVAC Airflow', 'Aligned with CLU-001'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[0].rootCauseStatement,
       isRepeatComplaint: true,
@@ -608,6 +797,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0103'],
       aiRootCauseHypothesis: 'Lack of automated request confirmation receipt in internal portal.',
       aiConfidence: 76,
+      confidenceFactors: ['Semantic concept anchor: Approval & Records Bottleneck'],
       analysisSource: 'rule_based',
       isRepeatComplaint: false,
       feedback: {
@@ -652,6 +842,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0107', 'GRV-2026-0102'],
       aiRootCauseHypothesis: 'Legacy endpoint routing bypassing updated proxy keep-alive.',
       aiConfidence: 88,
+      confidenceFactors: ['Semantic concept anchor: SSO / Portal Session Timeout', 'Aligned with CLU-002'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[1].rootCauseStatement,
       isRepeatComplaint: true,
@@ -692,6 +883,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0106', 'GRV-2026-0115'],
       aiRootCauseHypothesis: 'Unbuffered 17:30 shift-change ridership surge on Route 4.',
       aiConfidence: 86,
+      confidenceFactors: ['Semantic concept anchor: Shuttle Capacity & Route Skip', 'Aligned with CLU-003'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: true,
       history: [{ id: 'HIS-112-1', timestamp: '2026-11-05T18:05:00.000Z', actorName: user3.name, actorRole: 'user', action: 'Complaint Registered', note: 'Reported Route 4 bypass at South Transit Bay.' }],
@@ -731,6 +923,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0108', 'GRV-2026-0116'],
       aiRootCauseHypothesis: 'PoE power brownout causing reader desync.',
       aiConfidence: 79,
+      confidenceFactors: ['Semantic concept anchor: Badge Reader & Door Access', 'Aligned with CLU-004'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: true,
       history: [{ id: 'HIS-113-1', timestamp: '2026-11-11T19:40:00.000Z', actorName: user2.name, actorRole: 'user', action: 'Complaint Registered', note: 'Badge reader offline after 19:00.' }],
@@ -768,11 +961,12 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0101', 'GRV-2026-0117'],
       aiRootCauseHypothesis: 'Recurring VAV actuator stall prior to hardware replacement completion.',
       aiConfidence: 94,
+      confidenceFactors: ['Semantic concept anchor: Thermal / HVAC Airflow', '90% similarity with GRV-2026-0101'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[0].rootCauseStatement,
       isRepeatComplaint: true,
       history: [
-        { id: 'HIS-114-1', timestamp: '2026-07-14T15:10:00.000Z', actorName: user1.name, actorRole: 'user', action: 'Complaint Registered', note: 'Recurrence in North Wing Floor 2.' },
+        { id: 'HIS-114-1', timestamp: '2026-11-14T15:10:00.000Z', actorName: user1.name, actorRole: 'user', action: 'Complaint Registered', note: 'Recurrence in North Wing Floor 2.' },
         { id: 'HIS-114-2', timestamp: '2026-11-16T11:00:00.000Z', actorName: adminUser.name, actorRole: 'admin', action: 'Assigned to Under Prevention', note: 'Linked to active actuator retrofit schedule PA-001.' },
       ],
     },
@@ -809,6 +1003,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0106', 'GRV-2026-0112'],
       aiRootCauseHypothesis: '17:30 shift-change ridership exceeds single-coach Route 4 capacity.',
       aiConfidence: 85,
+      confidenceFactors: ['Semantic concept anchor: Shuttle Capacity & Route Skip', 'Aligned with CLU-003'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: true,
       history: [{ id: 'HIS-115-1', timestamp: '2026-11-19T17:55:00.000Z', actorName: user3.name, actorRole: 'user', action: 'Complaint Registered', note: 'Submitted West Gate shuttle overcrowding report.' }],
@@ -849,6 +1044,10 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0108', 'GRV-2026-0113'],
       aiRootCauseHypothesis: 'Electrical PoE voltage sag persists independently of controller firmware.',
       aiConfidence: 82,
+      confidenceFactors: [
+        'Semantic concept anchor: Badge Reader & Door Access + Electrical / PoE Power',
+        'Post-fix recurrence on PA-004',
+      ],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: true,
       history: [
@@ -889,6 +1088,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0104', 'GRV-2026-0114'],
       aiRootCauseHypothesis: 'Actuator replacement pending completion in Zone 3C.',
       aiConfidence: 95,
+      confidenceFactors: ['Semantic concept anchor: Thermal / HVAC Airflow', '94% match with CLU-001'],
       analysisSource: 'admin_verified',
       verifiedRootCause: clusters[0].rootCauseStatement,
       isRepeatComplaint: true,
@@ -929,6 +1129,7 @@ function createSeedDatabase(): GrievanceDatabase {
       similarComplaintIds: ['GRV-2026-0106', 'GRV-2026-0115'],
       aiRootCauseHypothesis: 'Route 4 peak capacity mismatch at 17:30 shift change.',
       aiConfidence: 87,
+      confidenceFactors: ['Hindi-to-English semantic alignment', 'Aligned with CLU-003'],
       analysisSource: 'gemini_ai',
       isRepeatComplaint: true,
       history: [{ id: 'HIS-118-1', timestamp: '2026-11-28T18:10:00.000Z', actorName: user1.name, actorRole: 'user', action: 'Complaint Registered (Hindi)', note: 'Submitted missed Route 4 pickup report in Hindi.' }],
@@ -947,6 +1148,7 @@ function createSeedDatabase(): GrievanceDatabase {
       status: 'In Progress',
       priority: 'High',
       targetDate: '2026-12-12',
+      verificationWindowDays: 30,
       preActionComplaints: 5,
       postActionComplaints: 1,
       effectivenessRate: 80,
@@ -962,10 +1164,14 @@ function createSeedDatabase(): GrievanceDatabase {
       description: 'Updated Nginx ingress idle timeouts across all portal endpoints and rolled out background token renewal 120 seconds ahead of expiry.',
       department: 'IT & Network Systems',
       ownerName: 'S. Patel (Platform Infrastructure Lead)',
-      status: 'Implemented',
+      status: 'Verified Effective',
       priority: 'High',
       targetDate: '2026-09-30',
       implementedAt: '2026-09-25T16:00:00.000Z',
+      verifiedEffectiveAt: '2026-11-12T15:00:00.000Z',
+      verificationWindowDays: 30,
+      verificationNote:
+        '30+ day post-implementation Fix Tracker audit confirmed zero recurring SSO session timeouts.',
       preActionComplaints: 4,
       postActionComplaints: 0,
       effectivenessRate: 100,
@@ -984,6 +1190,7 @@ function createSeedDatabase(): GrievanceDatabase {
       status: 'Proposed',
       priority: 'High',
       targetDate: '2026-12-08',
+      verificationWindowDays: 21,
       preActionComplaints: 4,
       postActionComplaints: 0,
       effectivenessRate: 0,
@@ -1003,6 +1210,9 @@ function createSeedDatabase(): GrievanceDatabase {
       priority: 'Critical',
       targetDate: '2026-11-15',
       implementedAt: '2026-11-13T10:00:00.000Z',
+      verificationWindowDays: 14,
+      verificationNote:
+        'Fix Tracker flagged failure: GRV-2026-0116 recurred 12 days after firmware rollout; electrical PoE isolation required.',
       preActionComplaints: 2,
       postActionComplaints: 1,
       effectivenessRate: 25,
@@ -1071,14 +1281,14 @@ function createSeedDatabase(): GrievanceDatabase {
     },
     {
       id: 'AUD-002',
-      timestamp: '2026-11-13T10:00:00.000Z',
+      timestamp: '2026-11-12T15:00:00.000Z',
       actorId: adminUser.id,
       actorName: adminUser.name,
       actorRole: 'admin',
-      action: 'Updated Preventive Action Status',
+      action: 'Verified Preventive Fix Held',
       targetType: 'prevention',
-      targetId: 'PA-004',
-      details: 'Marked South Annex controller firmware patch as Implemented.',
+      targetId: 'PA-002',
+      details: 'Marked SSO reverse proxy keep-alive fix Verified Effective after 30+ days with 0 recurrences.',
     },
     {
       id: 'AUD-003',
@@ -1104,50 +1314,436 @@ function createSeedDatabase(): GrievanceDatabase {
   };
 }
 
-let cachedDb: GrievanceDatabase | null = null;
+function writeSnapshotToSqlite(conn: DatabaseSync, db: GrievanceDatabase): void {
+  conn.exec('BEGIN IMMEDIATE');
+  try {
+    conn.exec(`
+      DELETE FROM complaint_history;
+      DELETE FROM preventive_actions;
+      DELETE FROM complaints;
+      DELETE FROM clusters;
+      DELETE FROM users;
+      DELETE FROM notifications;
+      DELETE FROM audit_logs;
+    `);
+
+    const insertUser = conn.prepare(`
+      INSERT INTO users (id, name, email, role, department, created_at, password_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const u of db.users) {
+      insertUser.run(u.id, u.name, u.email, u.role, u.department ?? null, u.createdAt, u.passwordHash);
+    }
+
+    const insertCluster = conn.prepare(`
+      INSERT INTO clusters (
+        id, title, category, department, affected_locations_json, root_cause_statement,
+        confidence, verification_status, verified_by, verified_at, supporting_evidence_json,
+        complaint_ids_json, recurrence_alert, recurrence_velocity, recommended_preventive_action,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const cl of db.clusters) {
+      insertCluster.run(
+        cl.id,
+        cl.title,
+        cl.category,
+        cl.department,
+        JSON.stringify(cl.affectedLocations),
+        cl.rootCauseStatement,
+        cl.confidence,
+        cl.verificationStatus,
+        cl.verifiedBy ?? null,
+        cl.verifiedAt ?? null,
+        JSON.stringify(cl.supportingEvidence),
+        JSON.stringify(cl.complaintIds),
+        cl.recurrenceAlert ? 1 : 0,
+        cl.recurrenceVelocity,
+        cl.recommendedPreventiveAction,
+        cl.createdAt,
+        cl.updatedAt
+      );
+    }
+
+    const insertComplaint = conn.prepare(`
+      INSERT INTO complaints (
+        id, title, description, category, ai_suggested_category, department, location,
+        incident_date, priority, status, submitted_by_id, submitted_by_name, submitted_by_email,
+        is_anonymous, tracking_code, language, translated_summary, sentiment, frustration_score,
+        sentiment_signals_json, affected_people_count, requires_immediate_attention, is_overdue,
+        escalated, escalation_level, escalation_history_json, reopen_count, unsatisfactory_closure,
+        created_at, updated_at, resolved_at, resolution_notes, attachment_json, cluster_id,
+        similarity_score, similar_complaint_ids_json, duplicate_matches_json,
+        ai_root_cause_hypothesis, ai_confidence, confidence_factors_json, analysis_source,
+        verified_root_cause, is_repeat_complaint, feedback_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const insertHistory = conn.prepare(`
+      INSERT INTO complaint_history (
+        id, complaint_id, timestamp, actor_name, actor_role, action, note, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const c of db.complaints) {
+      insertComplaint.run(
+        c.id,
+        c.title,
+        c.description,
+        c.category,
+        c.aiSuggestedCategory,
+        c.department,
+        c.location,
+        c.incidentDate,
+        c.priority,
+        c.status,
+        c.submittedById,
+        c.submittedByName,
+        c.submittedByEmail,
+        c.isAnonymous ? 1 : 0,
+        c.trackingCode ?? null,
+        c.language,
+        c.translatedSummary ?? null,
+        c.sentiment,
+        c.frustrationScore,
+        JSON.stringify(c.sentimentSignals),
+        c.affectedPeopleCount,
+        c.requiresImmediateAttention ? 1 : 0,
+        c.isOverdue ? 1 : 0,
+        c.escalated ? 1 : 0,
+        c.escalationLevel,
+        JSON.stringify(c.escalationHistory),
+        c.reopenCount,
+        c.unsatisfactoryClosure ? 1 : 0,
+        c.createdAt,
+        c.updatedAt,
+        c.resolvedAt ?? null,
+        c.resolutionNotes ?? null,
+        c.attachment ? JSON.stringify(c.attachment) : null,
+        c.clusterId ?? null,
+        c.similarityScore ?? null,
+        JSON.stringify(c.similarComplaintIds),
+        c.duplicateMatches ? JSON.stringify(c.duplicateMatches) : null,
+        c.aiRootCauseHypothesis,
+        c.aiConfidence,
+        c.confidenceFactors ? JSON.stringify(c.confidenceFactors) : null,
+        c.analysisSource,
+        c.verifiedRootCause ?? null,
+        c.isRepeatComplaint ? 1 : 0,
+        c.feedback ? JSON.stringify(c.feedback) : null
+      );
+
+      c.history.forEach((h, idx) => {
+        insertHistory.run(
+          `${c.id}::${h.id}::${idx}`,
+          c.id,
+          h.timestamp,
+          h.actorName,
+          h.actorRole,
+          h.action,
+          h.note,
+          idx
+        );
+      });
+    }
+
+    const insertPrevention = conn.prepare(`
+      INSERT INTO preventive_actions (
+        id, cluster_id, cluster_title, title, description, department, owner_name, status,
+        priority, target_date, implemented_at, verified_effective_at, verification_window_days,
+        verification_note, pre_action_complaints, post_action_complaints, effectiveness_rate,
+        recurrence_detected_after_action, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const pa of db.preventiveActions) {
+      insertPrevention.run(
+        pa.id,
+        pa.clusterId,
+        pa.clusterTitle,
+        pa.title,
+        pa.description,
+        pa.department,
+        pa.ownerName,
+        pa.status,
+        pa.priority,
+        pa.targetDate,
+        pa.implementedAt ?? null,
+        pa.verifiedEffectiveAt ?? null,
+        pa.verificationWindowDays ?? 30,
+        pa.verificationNote ?? null,
+        pa.preActionComplaints,
+        pa.postActionComplaints,
+        pa.effectivenessRate,
+        pa.recurrenceDetectedAfterAction ? 1 : 0,
+        pa.createdAt,
+        pa.updatedAt
+      );
+    }
+
+    const insertNotification = conn.prepare(`
+      INSERT INTO notifications (id, user_id, target_role, severity, title, message, related_id, read, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const n of db.notifications) {
+      insertNotification.run(
+        n.id,
+        n.userId ?? null,
+        n.targetRole,
+        n.severity,
+        n.title,
+        n.message,
+        n.relatedId ?? null,
+        n.read ? 1 : 0,
+        n.createdAt
+      );
+    }
+
+    const insertAudit = conn.prepare(`
+      INSERT INTO audit_logs (id, timestamp, actor_id, actor_name, actor_role, action, target_type, target_id, details)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const a of db.auditLogs) {
+      insertAudit.run(
+        a.id,
+        a.timestamp,
+        a.actorId,
+        a.actorName,
+        a.actorRole,
+        a.action,
+        a.targetType,
+        a.targetId,
+        a.details
+      );
+    }
+
+    conn
+      .prepare('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)')
+      .run('sequenceCounter', String(db.sequenceCounter));
+
+    conn.exec('COMMIT');
+  } catch (err) {
+    conn.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+function readSnapshotFromSqlite(conn: DatabaseSync): GrievanceDatabase {
+  const userRows = conn.prepare('SELECT * FROM users').all() as Array<Record<string, unknown>>;
+  const users: StoredUser[] = userRows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    email: String(r.email),
+    role: String(r.role) as StoredUser['role'],
+    department: r.department ? String(r.department) : undefined,
+    createdAt: String(r.created_at),
+    passwordHash: String(r.password_hash),
+  }));
+
+  const clusterRows = conn
+    .prepare('SELECT * FROM clusters ORDER BY updated_at DESC')
+    .all() as Array<Record<string, unknown>>;
+  const clusters: RootCauseCluster[] = clusterRows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title),
+    category: String(r.category) as ComplaintCategory,
+    department: String(r.department),
+    affectedLocations: JSON.parse(String(r.affected_locations_json)),
+    rootCauseStatement: String(r.root_cause_statement),
+    confidence: Number(r.confidence),
+    verificationStatus: String(r.verification_status) as RootCauseCluster['verificationStatus'],
+    verifiedBy: r.verified_by ? String(r.verified_by) : undefined,
+    verifiedAt: r.verified_at ? String(r.verified_at) : undefined,
+    supportingEvidence: JSON.parse(String(r.supporting_evidence_json)),
+    complaintIds: JSON.parse(String(r.complaint_ids_json)),
+    recurrenceAlert: Boolean(r.recurrence_alert),
+    recurrenceVelocity: String(r.recurrence_velocity),
+    recommendedPreventiveAction: String(r.recommended_preventive_action),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+
+  const historyRows = conn
+    .prepare('SELECT * FROM complaint_history ORDER BY sort_order ASC')
+    .all() as Array<Record<string, unknown>>;
+  const historyByComplaint = new Map<string, ComplaintHistoryEntry[]>();
+  for (const h of historyRows) {
+    const cid = String(h.complaint_id);
+    const arr = historyByComplaint.get(cid) ?? [];
+    arr.push({
+      id: String(h.id).split('::')[1] ?? String(h.id),
+      timestamp: String(h.timestamp),
+      actorName: String(h.actor_name),
+      actorRole: String(h.actor_role) as ComplaintHistoryEntry['actorRole'],
+      action: String(h.action),
+      note: String(h.note),
+    });
+    historyByComplaint.set(cid, arr);
+  }
+
+  const complaintRows = conn
+    .prepare('SELECT * FROM complaints ORDER BY created_at DESC')
+    .all() as Array<Record<string, unknown>>;
+  const complaints: Complaint[] = complaintRows.map((r) => {
+    const id = String(r.id);
+    return {
+      id,
+      title: String(r.title),
+      description: String(r.description),
+      category: String(r.category) as ComplaintCategory,
+      aiSuggestedCategory: String(r.ai_suggested_category) as ComplaintCategory,
+      department: String(r.department),
+      location: String(r.location),
+      incidentDate: String(r.incident_date),
+      priority: String(r.priority) as Complaint['priority'],
+      status: String(r.status) as Complaint['status'],
+      submittedById: String(r.submitted_by_id),
+      submittedByName: String(r.submitted_by_name),
+      submittedByEmail: String(r.submitted_by_email),
+      isAnonymous: Boolean(r.is_anonymous),
+      trackingCode: r.tracking_code ? String(r.tracking_code) : undefined,
+      language: String(r.language) as Complaint['language'],
+      translatedSummary: r.translated_summary ? String(r.translated_summary) : undefined,
+      sentiment: String(r.sentiment) as Complaint['sentiment'],
+      frustrationScore: Number(r.frustration_score),
+      sentimentSignals: JSON.parse(String(r.sentiment_signals_json)),
+      affectedPeopleCount: Number(r.affected_people_count),
+      requiresImmediateAttention: Boolean(r.requires_immediate_attention),
+      isOverdue: Boolean(r.is_overdue),
+      escalated: Boolean(r.escalated),
+      escalationLevel: Number(r.escalation_level),
+      escalationHistory: JSON.parse(String(r.escalation_history_json)),
+      reopenCount: Number(r.reopen_count),
+      unsatisfactoryClosure: Boolean(r.unsatisfactory_closure),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+      resolutionNotes: r.resolution_notes ? String(r.resolution_notes) : undefined,
+      attachment: r.attachment_json ? JSON.parse(String(r.attachment_json)) : undefined,
+      clusterId: r.cluster_id ? String(r.cluster_id) : undefined,
+      similarityScore: r.similarity_score !== null ? Number(r.similarity_score) : undefined,
+      similarComplaintIds: JSON.parse(String(r.similar_complaint_ids_json)),
+      duplicateMatches: r.duplicate_matches_json ? JSON.parse(String(r.duplicate_matches_json)) : undefined,
+      aiRootCauseHypothesis: String(r.ai_root_cause_hypothesis),
+      aiConfidence: Number(r.ai_confidence),
+      confidenceFactors: r.confidence_factors_json ? JSON.parse(String(r.confidence_factors_json)) : undefined,
+      analysisSource: String(r.analysis_source) as Complaint['analysisSource'],
+      verifiedRootCause: r.verified_root_cause ? String(r.verified_root_cause) : undefined,
+      isRepeatComplaint: Boolean(r.is_repeat_complaint),
+      feedback: r.feedback_json ? JSON.parse(String(r.feedback_json)) : undefined,
+      history: historyByComplaint.get(id) ?? [],
+    };
+  });
+
+  const paRows = conn
+    .prepare('SELECT * FROM preventive_actions ORDER BY created_at DESC')
+    .all() as Array<Record<string, unknown>>;
+  const preventiveActions: PreventiveAction[] = paRows.map((r) => ({
+    id: String(r.id),
+    clusterId: String(r.cluster_id),
+    clusterTitle: String(r.cluster_title),
+    title: String(r.title),
+    description: String(r.description),
+    department: String(r.department),
+    ownerName: String(r.owner_name),
+    status: String(r.status) as PreventiveAction['status'],
+    priority: String(r.priority) as PreventiveAction['priority'],
+    targetDate: String(r.target_date),
+    implementedAt: r.implemented_at ? String(r.implemented_at) : undefined,
+    verifiedEffectiveAt: r.verified_effective_at ? String(r.verified_effective_at) : undefined,
+    verificationWindowDays:
+      r.verification_window_days !== null ? Number(r.verification_window_days) : 30,
+    verificationNote: r.verification_note ? String(r.verification_note) : undefined,
+    preActionComplaints: Number(r.pre_action_complaints),
+    postActionComplaints: Number(r.post_action_complaints),
+    effectivenessRate: Number(r.effectiveness_rate),
+    recurrenceDetectedAfterAction: Boolean(r.recurrence_detected_after_action),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+
+  const ntfRows = conn
+    .prepare('SELECT * FROM notifications ORDER BY created_at DESC')
+    .all() as Array<Record<string, unknown>>;
+  const notifications: AppNotification[] = ntfRows.map((r) => ({
+    id: String(r.id),
+    userId: r.user_id ? String(r.user_id) : undefined,
+    targetRole: String(r.target_role) as AppNotification['targetRole'],
+    severity: String(r.severity) as AppNotification['severity'],
+    title: String(r.title),
+    message: String(r.message),
+    relatedId: r.related_id ? String(r.related_id) : undefined,
+    read: Boolean(r.read),
+    createdAt: String(r.created_at),
+  }));
+
+  const audRows = conn
+    .prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC')
+    .all() as Array<Record<string, unknown>>;
+  const auditLogs: AuditLogEntry[] = audRows.map((r) => ({
+    id: String(r.id),
+    timestamp: String(r.timestamp),
+    actorId: String(r.actor_id),
+    actorName: String(r.actor_name),
+    actorRole: String(r.actor_role) as AuditLogEntry['actorRole'],
+    action: String(r.action),
+    targetType: String(r.target_type) as AuditLogEntry['targetType'],
+    targetId: String(r.target_id),
+    details: String(r.details),
+  }));
+
+  const metaRow = conn
+    .prepare("SELECT value FROM app_meta WHERE key = 'sequenceCounter'")
+    .get() as { value?: string } | undefined;
+  const sequenceCounter = metaRow?.value ? Number.parseInt(metaRow.value, 10) : 118;
+
+  return {
+    users,
+    complaints,
+    clusters,
+    preventiveActions,
+    notifications,
+    auditLogs,
+    sequenceCounter,
+  };
+}
 
 export function getDb(): GrievanceDatabase {
   if (cachedDb) return cachedDb;
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as GrievanceDatabase;
-      // Backfill new GRIP fields cleanly if upgrading from earlier store
-      parsed.complaints = parsed.complaints.map((c) => ({
-        ...c,
-        isAnonymous: c.isAnonymous ?? false,
-        language: c.language ?? 'en',
-        sentiment: c.sentiment ?? 'Negative',
-        frustrationScore: c.frustrationScore ?? 55,
-        sentimentSignals: c.sentimentSignals ?? ['reported'],
-        affectedPeopleCount: c.affectedPeopleCount ?? 1,
-        requiresImmediateAttention: c.requiresImmediateAttention ?? c.priority === 'Critical',
-        isOverdue: c.isOverdue ?? false,
-        escalated: c.escalated ?? false,
-        escalationLevel: c.escalationLevel ?? 0,
-        escalationHistory: c.escalationHistory ?? [],
-        reopenCount: c.reopenCount ?? 0,
-      }));
-      cachedDb = parsed;
-      return cachedDb;
-    } catch (err) {
-      console.warn('Could not parse existing DB file, re-seeding:', err);
-    }
+  const conn = getSqlite();
+  const countRow = conn.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  if (countRow.cnt === 0) {
+    const seed = createSeedDatabase();
+    writeSnapshotToSqlite(conn, seed);
+    cachedDb = seed;
+    return cachedDb;
   }
-  cachedDb = createSeedDatabase();
-  saveDb(cachedDb);
+  cachedDb = readSnapshotFromSqlite(conn);
   return cachedDb;
 }
 
 export function saveDb(db: GrievanceDatabase): void {
+  const conn = getSqlite();
+  writeSnapshotToSqlite(conn, db);
   cachedDb = db;
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DB_FILE);
+}
+
+export function resetSeedDatabase(actorName = 'System Administrator'): GrievanceDatabase {
+  const conn = getSqlite();
+  const fresh = createSeedDatabase();
+  fresh.auditLogs.unshift({
+    id: `AUD-RST-${Date.now().toString(36).toUpperCase()}`,
+    timestamp: new Date().toISOString(),
+    actorId: 'admin',
+    actorName,
+    actorRole: 'admin',
+    action: 'Reset Sandbox Baseline',
+    targetType: 'auth',
+    targetId: 'SQLITE_DB',
+    details: 'Restored normalized SQLite database (./data/grip.db) to clean baseline seed state.',
+  });
+  writeSnapshotToSqlite(conn, fresh);
+  cachedDb = fresh;
+  return fresh;
 }
 
 export function toPublicUser(u: StoredUser): PublicUser {
@@ -1164,16 +1760,12 @@ export function toPublicUser(u: StoredUser): PublicUser {
 export function sanitizeComplaintForViewer(
   c: Complaint,
   viewerUserId: string,
-  viewerRole: 'user' | 'admin'
+  _viewerRole: 'user' | 'admin'
 ): Complaint {
   const isOwner = c.submittedById === viewerUserId;
-  if (!c.isAnonymous) {
+  if (!c.isAnonymous || isOwner) {
     return c;
   }
-  if (isOwner) {
-    return c;
-  }
-  // Hide personal identity and private tracking code on confidential submissions
   return {
     ...c,
     submittedById: 'CONFIDENTIAL',
@@ -1189,11 +1781,21 @@ export function createNextComplaintId(db: GrievanceDatabase): string {
 }
 
 export function createNextClusterId(db: GrievanceDatabase): string {
-  return `CLU-${String(db.clusters.length + 1).padStart(3, '0')}`;
+  let maxNum = db.clusters.length;
+  for (const cl of db.clusters) {
+    const m = /^CLU-(\d+)$/.exec(cl.id);
+    if (m) maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
+  }
+  return `CLU-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
 export function createNextPreventionId(db: GrievanceDatabase): string {
-  return `PA-${String(db.preventiveActions.length + 1).padStart(3, '0')}`;
+  let maxNum = db.preventiveActions.length;
+  for (const pa of db.preventiveActions) {
+    const m = /^PA-(\d+)$/.exec(pa.id);
+    if (m) maxNum = Math.max(maxNum, Number.parseInt(m[1], 10));
+  }
+  return `PA-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
 export function addAuditLog(
@@ -1201,7 +1803,7 @@ export function addAuditLog(
   entry: Omit<AuditLogEntry, 'id' | 'timestamp'>
 ): void {
   db.auditLogs.unshift({
-    id: `AUD-${Date.now().toString(36).toUpperCase()}`,
+    id: `AUD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 90 + 10)}`,
     timestamp: new Date().toISOString(),
     ...entry,
   });
@@ -1299,6 +1901,89 @@ export function runEscalationSweep(
   return { newlyEscalatedCount, overdueCount };
 }
 
+export function computeCrossRelationships(
+  complaints: Complaint[],
+  clusters: RootCauseCluster[],
+  _preventiveActions: PreventiveAction[]
+): CrossRelationshipLink[] {
+  const links: CrossRelationshipLink[] = [];
+
+  // 1. Cross-zone propagation within each multi-location cluster across time periods
+  for (const cl of clusters) {
+    const clComplaints = complaints
+      .filter((c) => cl.complaintIds.includes(c.id))
+      .sort((a, b) => a.incidentDate.localeCompare(b.incidentDate));
+
+    if (cl.affectedLocations.length >= 2 && clComplaints.length >= 2) {
+      const startMonth = clComplaints[0].incidentDate.slice(0, 7);
+      const endMonth = clComplaints[clComplaints.length - 1].incidentDate.slice(0, 7);
+      links.push({
+        id: `REL-ZONE-${cl.id}`,
+        type: 'shared_zone',
+        sourceClusterId: cl.id,
+        departments: [cl.department],
+        locations: cl.affectedLocations,
+        timePeriod: startMonth === endMonth ? startMonth : `${startMonth} → ${endMonth}`,
+        strengthScore: Math.min(96, 68 + cl.affectedLocations.length * 8),
+        summary: `${cl.id} spans ${cl.affectedLocations.length} physical/digital zones (${cl.affectedLocations.join(', ')}) over ${clComplaints.length} reports.`,
+      });
+    }
+  }
+
+  // 2. Cross-department temporal & corridor co-occurrence (e.g., Transit West/South + Security South Annex in peak evening window)
+  for (let i = 0; i < clusters.length; i += 1) {
+    for (let j = i + 1; j < clusters.length; j += 1) {
+      const a = clusters[i];
+      const b = clusters[j];
+      if (a.department === b.department) continue;
+
+      const aComplaints = complaints.filter((c) => a.complaintIds.includes(c.id));
+      const bComplaints = complaints.filter((c) => b.complaintIds.includes(c.id));
+      const aMonths = new Set(aComplaints.map((c) => c.incidentDate.slice(0, 7)));
+      const bMonths = new Set(bComplaints.map((c) => c.incidentDate.slice(0, 7)));
+      const sharedMonths = Array.from(aMonths).filter((m) => bMonths.has(m));
+
+      const aZoneWords = new Set(
+        a.affectedLocations.flatMap((l) => l.toLowerCase().split(/\W+/)).filter((w) => w.length > 3)
+      );
+      const bZoneWords = new Set(
+        b.affectedLocations.flatMap((l) => l.toLowerCase().split(/\W+/)).filter((w) => w.length > 3)
+      );
+      const sharedTokens = Array.from(aZoneWords).filter(
+        (w) => bZoneWords.has(w) && !['wing', 'gate', 'floor', 'block', 'entry'].includes(w)
+      );
+
+      if (sharedTokens.length > 0 && sharedMonths.length > 0) {
+        links.push({
+          id: `REL-XDEPT-${a.id}-${b.id}`,
+          type: 'cross_department',
+          sourceClusterId: a.id,
+          targetClusterId: b.id,
+          departments: [a.department, b.department],
+          locations: Array.from(new Set([...a.affectedLocations, ...b.affectedLocations])).slice(0, 4),
+          timePeriod: sharedMonths.sort().join(', '),
+          strengthScore: Math.min(92, 65 + sharedMonths.length * 10 + sharedTokens.length * 8),
+          summary: `Correlated ${sharedMonths.join('/')} incidents across ${a.department} (${a.id}) and ${b.department} (${b.id}) along shared "${sharedTokens.join(', ')}" sector.`,
+        });
+      } else if (sharedMonths.length >= 2 && a.recurrenceAlert && b.recurrenceAlert) {
+        links.push({
+          id: `REL-TEMP-${a.id}-${b.id}`,
+          type: 'temporal_spike',
+          sourceClusterId: a.id,
+          targetClusterId: b.id,
+          departments: [a.department, b.department],
+          locations: Array.from(new Set([...a.affectedLocations.slice(0, 1), ...b.affectedLocations.slice(0, 1)])),
+          timePeriod: sharedMonths.sort().join(' → '),
+          strengthScore: 72,
+          summary: `Co-occurring multi-month recurrence spikes across ${a.department} (${a.id}) and ${b.department} (${b.id}).`,
+        });
+      }
+    }
+  }
+
+  return links.slice(0, 8);
+}
+
 export function computeAnalytics(
   db: GrievanceDatabase,
   heatmapDeptFilter = 'All',
@@ -1336,19 +2021,30 @@ export function computeAnalytics(
   ).length;
   const activeRecurrenceAlerts = db.clusters.filter((cl) => cl.recurrenceAlert).length;
 
-  const activeOrDoneActions = db.preventiveActions.filter(
+  const trackedActions = db.preventiveActions.filter(
     (pa) =>
       pa.status === 'Implemented' ||
       pa.status === 'Monitoring' ||
+      pa.status === 'Verified Effective' ||
       pa.status === 'In Progress' ||
       pa.status === 'Ineffective - Recurred'
   );
-  const overallPreventionEffectiveness = activeOrDoneActions.length
+  const pesScore = trackedActions.length
     ? Math.round(
-        activeOrDoneActions.reduce((acc, pa) => acc + pa.effectivenessRate, 0) /
-          activeOrDoneActions.length
+        trackedActions.reduce((acc, pa) => acc + pa.effectivenessRate, 0) / trackedActions.length
       )
     : 0;
+  const verifiedEffectiveCount = db.preventiveActions.filter(
+    (pa) => pa.status === 'Verified Effective'
+  ).length;
+  const recurredCount = db.preventiveActions.filter(
+    (pa) => pa.status === 'Ineffective - Recurred' || pa.recurrenceDetectedAfterAction
+  ).length;
+  const monitoringCount = db.preventiveActions.filter(
+    (pa) => pa.status === 'Implemented' || pa.status === 'Monitoring'
+  ).length;
+  const totalPreReports = trackedActions.reduce((s, pa) => s + pa.preActionComplaints, 0);
+  const totalPostReports = trackedActions.reduce((s, pa) => s + pa.postActionComplaints, 0);
 
   const overdueComplaints = complaints.filter((c) => c.isOverdue && c.status !== 'Resolved').length;
   const escalatedComplaints = complaints.filter((c) => c.escalated && c.status !== 'Resolved').length;
@@ -1431,7 +2127,10 @@ export function computeAnalytics(
     const repeatFrequencyPercent = d.total ? Math.round((d.repeated / d.total) * 100) : 0;
     const deptActions = db.preventiveActions.filter((pa) => pa.department === d.department);
     const doneActions = deptActions.filter(
-      (pa) => pa.status === 'Implemented' || pa.status === 'Monitoring'
+      (pa) =>
+        pa.status === 'Implemented' ||
+        pa.status === 'Monitoring' ||
+        pa.status === 'Verified Effective'
     ).length;
     const preventiveCompletionPercent = deptActions.length
       ? Math.round((doneActions / deptActions.length) * 100)
@@ -1516,7 +2215,6 @@ export function computeAnalytics(
     })
     .sort((a, b) => b.estimatedRecurrenceProbability - a.estimatedRecurrenceProbability);
 
-  // Top Root Cause Frequency
   const rootCauseFrequency = db.clusters
     .map((cl) => ({
       clusterId: cl.id,
@@ -1533,6 +2231,12 @@ export function computeAnalytics(
     afterCount: pa.postActionComplaints,
     reductionPercent: pa.effectivenessRate,
   }));
+
+  const crossRelationships = computeCrossRelationships(
+    complaints,
+    db.clusters,
+    db.preventiveActions
+  );
 
   // Filtered Heatmap (Department & Category)
   const categories: ComplaintCategory[] = [
@@ -1570,6 +2274,7 @@ export function computeAnalytics(
     .sort((a, b) => b.total - a.total);
 
   return {
+    aiMode: isGeminiConfigured() ? 'gemini_live' : 'deterministic_nlp',
     kpis: {
       totalComplaints,
       resolvedComplaints,
@@ -1580,13 +2285,24 @@ export function computeAnalytics(
       avgResolutionHours,
       verifiedRootCauses,
       activeRecurrenceAlerts,
-      overallPreventionEffectiveness,
+      overallPreventionEffectiveness: pesScore,
       overdueComplaints,
       escalatedComplaints,
       userSatisfactionScore,
       satisfactionPercent,
       feedbackCount: rated.length,
     },
+    pesMetrics: {
+      score: pesScore,
+      verifiedEffectiveCount,
+      recurredCount,
+      monitoringCount,
+      totalPreReports,
+      totalPostReports,
+      formulaNote:
+        'PES = Mean post-implementation complaint reduction across tracked preventive actions (penalizes any post-fix recurrence).',
+    },
+    crossRelationships,
     sentimentBreakdown: {
       negative,
       neutral,

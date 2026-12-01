@@ -13,11 +13,16 @@ import type {
   SimilarComplaintMatch,
 } from '../src/types.ts';
 
-function getGeminiClient(): GoogleGenAI | null {
+export function isGeminiConfigured(): boolean {
   const key = process.env.GEMINI_API_KEY?.trim();
-  if (!key || key === 'MY_GEMINI_API_KEY') {
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  if (!isGeminiConfigured()) {
     return null;
   }
+  const key = process.env.GEMINI_API_KEY!.trim();
   return new GoogleGenAI({
     apiKey: key,
     httpOptions: {
@@ -34,7 +39,8 @@ const STOP_WORDS = new Set([
   'this', 'that', 'these', 'those', 'it', 'its', 'they', 'their', 'from', 'as',
   'not', 'no', 'can', 'could', 'would', 'should', 'will', 'there', 'here', 'when',
   'where', 'which', 'who', 'what', 'how', 'very', 'more', 'also', 'our', 'we', 'my',
-  'issue', 'problem', 'complaint', 'report', 'reported', 'again', 'still',
+  'issue', 'problem', 'complaint', 'report', 'reported', 'again', 'still', 'feels',
+  'like', 'around', 'every', 'after', 'during',
 ]);
 
 const HINDI_GLOSSARY: Array<[RegExp, string]> = [
@@ -49,6 +55,60 @@ const HINDI_GLOSSARY: Array<[RegExp, string]> = [
   [/बार-बार|लगातार|हमेशा|रोज़/g, 'repeated recurring daily chronic'],
   [/खराब|बंद|टूटा|असफल/g, 'broken down failing'],
   [/सभी|पूरे|कई लोग|छात्र|कर्मचारी/g, 'everyone entire floor multiple people staff'],
+];
+
+// Domain Semantic Concept Graph for paraphrase-resilient similarity detection
+const SEMANTIC_CONCEPTS: Array<{ id: string; label: string; cues: string[] }> = [
+  {
+    id: 'thermal_hvac',
+    label: 'Thermal / HVAC Airflow',
+    cues: [
+      'hvac', 'cooling', 'chiller', 'temperature', 'ventilation', 'thermostat', 'damper',
+      'vav', 'warm', 'hot', 'heat', 'overheat', 'overheating', 'oven', 'sauna', 'stuffy',
+      'sweating', 'humid', 'humidity', 'airflow', 'vents', 'breeze', 'stifling', '28c', '29c',
+      'air', 'conditioning',
+    ],
+  },
+  {
+    id: 'water_plumbing',
+    label: 'Water / Plumbing Leak',
+    cues: ['water', 'leak', 'leaking', 'pipe', 'plumbing', 'flood', 'drip', 'seepage', 'restroom', 'drain'],
+  },
+  {
+    id: 'electrical_poe',
+    label: 'Electrical / PoE Power',
+    cues: ['power', 'electrical', 'voltage', 'sag', 'brownout', 'outage', 'blackout', 'poe', 'circuit', 'ups', 'flicker'],
+  },
+  {
+    id: 'auth_sso',
+    label: 'SSO / Portal Session Timeout',
+    cues: [
+      'sso', 'login', 'portal', 'session', 'timeout', 'timed', 'token', '401', 'authentication',
+      'logout', 'logs', 'expired', 'expiration', 'disconnect', 'disconnects', 'kicked', 'unsaved',
+      'vpn', 'refresh', 'proxy',
+    ],
+  },
+  {
+    id: 'transit_shuttle',
+    label: 'Shuttle Capacity & Route Skip',
+    cues: [
+      'shuttle', 'bus', 'route', 'coach', 'commute', 'commuters', 'stranded', 'bypass', 'bypassed',
+      'skip', 'skipped', 'overcrowded', 'packed', 'full', 'curb', 'stop', 'pickup', 'delay', 'waiting',
+    ],
+  },
+  {
+    id: 'security_badge',
+    label: 'Badge Reader & Door Access',
+    cues: [
+      'badge', 'badges', 'card', 'keycard', 'reader', 'scanner', 'door', 'entry', 'locked',
+      'reject', 'rejects', 'rejected', 'blinks', 'red', 'access', 'security', 'escort', 'offline',
+    ],
+  },
+  {
+    id: 'admin_workflow',
+    label: 'Approval & Records Bottleneck',
+    cues: ['approval', 'onboarding', 'paperwork', 'desk', 'records', 'compliance', 'invoice', 'reimbursement', 'stuck', 'tracking'],
+  },
 ];
 
 function normalizeForNlp(text: string): { normalized: string; hasDevanagari: boolean } {
@@ -68,6 +128,21 @@ function tokenize(text: string): string[] {
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length > 2 && !STOP_WORDS.has(w));
+}
+
+export function extractSemanticConcepts(text: string): Array<{ id: string; label: string }> {
+  const tokens = new Set(tokenize(text));
+  const { normalized } = normalizeForNlp(text);
+  const found: Array<{ id: string; label: string }> = [];
+  for (const concept of SEMANTIC_CONCEPTS) {
+    const hasMatch = concept.cues.some((cue) =>
+      cue.includes(' ') ? normalized.includes(cue) : tokens.has(cue)
+    );
+    if (hasMatch) {
+      found.push({ id: concept.id, label: concept.label });
+    }
+  }
+  return found;
 }
 
 export function computeTextSimilarity(a: string, b: string): number {
@@ -91,8 +166,7 @@ export function computeTextSimilarity(a: string, b: string): number {
   for (const [, countB] of freqB) {
     normB += countB * countB;
   }
-  if (normA === 0 || normB === 0) return 0;
-  const cosine = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  const cosine = normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
 
   const setA = new Set(tokensA);
   const setB = new Set(tokensB);
@@ -102,7 +176,22 @@ export function computeTextSimilarity(a: string, b: string): number {
   }
   const jaccard = shared / new Set([...tokensA, ...tokensB]).size;
 
-  return Math.min(0.98, Math.round((cosine * 0.65 + jaccard * 0.35) * 100) / 100);
+  // Semantic Concept overlap boost for paraphrased duplicates
+  const conceptsA = new Set(extractSemanticConcepts(a).map((c) => c.id));
+  const conceptsB = new Set(extractSemanticConcepts(b).map((c) => c.id));
+  let conceptUnion = new Set([...conceptsA, ...conceptsB]).size;
+  let conceptInter = 0;
+  for (const cid of conceptsA) {
+    if (conceptsB.has(cid)) conceptInter += 1;
+  }
+  const conceptScore = conceptUnion > 0 ? conceptInter / conceptUnion : 0;
+
+  const blended =
+    conceptInter > 0
+      ? cosine * 0.36 + jaccard * 0.18 + conceptScore * 0.46
+      : cosine * 0.65 + jaccard * 0.35;
+
+  return Math.min(0.98, Math.round(blended * 100) / 100);
 }
 
 export function findSimilarComplaints(
@@ -115,6 +204,8 @@ export function findSimilarComplaints(
   requestedCategory?: string
 ): SimilarComplaintMatch[] {
   const queryText = `${title} ${description} ${location}`;
+  const queryConcepts = extractSemanticConcepts(queryText);
+  const queryConceptIds = new Set(queryConcepts.map((c) => c.id));
   const queryDateMs = incidentDate ? new Date(incidentDate).getTime() : Date.now();
   const matches: SimilarComplaintMatch[] = [];
 
@@ -124,16 +215,25 @@ export function findSimilarComplaints(
     let score = computeTextSimilarity(queryText, candidateText);
     const matchedFactors: string[] = [];
 
-    if (score >= 0.2) matchedFactors.push('Keywords');
+    const candidateConcepts = extractSemanticConcepts(candidateText);
+    const sharedConcepts = candidateConcepts.filter((cc) => queryConceptIds.has(cc.id));
+    if (sharedConcepts.length > 0) {
+      matchedFactors.push(`Semantic Concept (${sharedConcepts[0].label})`);
+    }
+    if (score >= 0.22) matchedFactors.push('Keywords');
 
     if (
       location &&
       c.location &&
       (c.location.toLowerCase().includes(location.toLowerCase()) ||
-        location.toLowerCase().includes(c.location.toLowerCase()))
+        location.toLowerCase().includes(c.location.toLowerCase()) ||
+        location
+          .toLowerCase()
+          .split(/\s+/)
+          .some((part) => part.length > 3 && c.location.toLowerCase().includes(part)))
     ) {
-      score = Math.min(0.98, score + 0.08);
-      matchedFactors.push('Location');
+      score = Math.min(0.98, score + 0.1);
+      matchedFactors.push('Location Zone');
     }
 
     if (requestedCategory && requestedCategory !== 'Auto-Detect' && c.category === requestedCategory) {
@@ -149,7 +249,7 @@ export function findSimilarComplaints(
       }
     }
 
-    if (score >= 0.24) {
+    if (score >= 0.28) {
       matches.push({
         complaintId: c.id,
         title: c.title,
@@ -181,7 +281,7 @@ export function analyzeSentimentAndImpact(
     'frustrat', 'unacceptable', 'stranded', 'failed', 'failing', 'broken', 'again',
     'repeatedly', 'terrible', 'unsafe', 'ignored', 'outage', 'overcrowded', 'blocked',
     'stuck', 'delay', 'waiting', 'rejected', 'impossible', 'worst', 'angry', 'chronic',
-    'hazard', 'disrupt',
+    'hazard', 'disrupt', 'oven', 'stifling', 'unusable', 'kicked', 'bypassed',
   ];
   const positiveTerms = [
     'resolved', 'appreciate', 'thank', 'helpful', 'improved', 'prompt', 'fixed', 'smooth',
@@ -212,12 +312,11 @@ export function analyzeSentimentAndImpact(
     sentiment = 'Negative';
   }
 
-  // Detect multi-person impact from text + explicit input
   let estimatedPeople = Math.max(1, Number(explicitAffectedPeople) || 1);
   const multiPersonPatterns = [
     'everyone', 'all staff', 'entire floor', 'whole building', 'multiple lab',
     'dozens', '15+', '18 waiting', '20+', 'commuters', 'team', 'department-wide',
-    'all users', 'personnel', 'students',
+    'all users', 'personnel', 'students', 'staff',
   ];
   let multiPersonDetected = estimatedPeople >= 5;
   for (const p of multiPersonPatterns) {
@@ -250,7 +349,7 @@ const CATEGORY_RULES: Array<{
     keywords: [
       'hvac', 'air', 'cooling', 'heating', 'chiller', 'temperature', 'water', 'leak',
       'plumbing', 'elevator', 'lift', 'lighting', 'power', 'electrical', 'roof', 'ventilation',
-      'thermostat', 'damper', 'floor', 'restroom', 'building',
+      'thermostat', 'damper', 'floor', 'restroom', 'building', 'oven', 'warm', 'heat', 'breeze', 'stuffy',
     ],
     defaultRootCause: 'Aging mechanical control hardware or deferred preventive maintenance cycle in shared building zone.',
     defaultPrevention: 'Schedule calibrated actuator inspection, sensor recalibration, and quarterly predictive maintenance.',
@@ -261,7 +360,7 @@ const CATEGORY_RULES: Array<{
     keywords: [
       'sso', 'login', 'portal', 'wifi', 'network', 'vpn', 'server', 'timeout', 'session',
       'software', 'printer', 'database', 'outage', 'slow', 'bandwidth', 'authentication',
-      'token', 'latency', 'error', 'crash',
+      'token', 'latency', 'error', 'crash', 'kicked', '401', 'expired',
     ],
     defaultRootCause: 'Infrastructure configuration mismatch, session timeout policy drift, or access point saturation.',
     defaultPrevention: 'Audit gateway timeout thresholds, deploy automated health-check failovers, and standardize firmware.',
@@ -271,7 +370,7 @@ const CATEGORY_RULES: Array<{
     department: 'Campus & Fleet Transit',
     keywords: [
       'shuttle', 'bus', 'route', 'parking', 'traffic', 'transit', 'schedule', 'delay',
-      'driver', 'stop', 'commute', 'crowded', 'vehicle', 'gate', 'dispatch', 'wait',
+      'driver', 'stop', 'commute', 'crowded', 'overcrowded', 'vehicle', 'dispatch', 'wait', 'curb', 'bypassed', 'stranded',
     ],
     defaultRootCause: 'Fixed dispatch timetable failing to absorb peak shift-change demand and corridor bottlenecks.',
     defaultPrevention: 'Introduce peak-hour staggered dispatch buffers and real-time GPS headway balancing.',
@@ -280,8 +379,8 @@ const CATEGORY_RULES: Array<{
     category: 'Security',
     department: 'Physical Security',
     keywords: [
-      'badge', 'access', 'card', 'door', 'lock', 'camera', 'cctv', 'alarm', 'gate',
-      'guard', 'entry', 'unauthorized', 'reader', 'scanner', 'perimeter', 'safety',
+      'badge', 'keycard', 'access', 'card', 'door', 'lock', 'camera', 'cctv', 'alarm', 'gate',
+      'guard', 'entry', 'unauthorized', 'reader', 'scanner', 'perimeter', 'safety', 'rejected',
     ],
     defaultRootCause: 'Access controller synchronization drop or PoE power brownout across perimeter entry readers.',
     defaultPrevention: 'Upgrade access controller UPS backup, enforce automated cache sync checks, and inspect PoE switches.',
@@ -291,7 +390,7 @@ const CATEGORY_RULES: Array<{
     department: 'Administration & Records',
     keywords: [
       'approval', 'reimbursement', 'form', 'payroll', 'document', 'certificate', 'policy',
-      'desk', 'record', 'invoice', 'scheduling', 'onboarding', 'permit', 'compliance',
+      'desk', 'record', 'invoice', 'scheduling', 'onboarding', 'permit', 'compliance', 'paperwork',
     ],
     defaultRootCause: 'Manual multi-desk handoff bottleneck without automated SLA escalation or digital status tracking.',
     defaultPrevention: 'Consolidate intake into a single digital workflow with 48-hour SLA escalation alerts.',
@@ -311,6 +410,7 @@ function ruleBasedClassify(
   rootCauseHypothesis: string;
   recommendedPrevention: string;
   confidence: number;
+  confidenceFactors: string[];
   requiresImmediateAttention: boolean;
   detectedLanguage: ComplaintLanguage;
   translatedSummary?: string;
@@ -361,7 +461,7 @@ function ruleBasedClassify(
   }
 
   const criticalTerms = ['fire', 'hazard', 'injury', 'locked out', 'security breach', 'outage', 'down', 'emergency', 'unsafe', 'flood'];
-  const highTerms = ['repeated', 'every day', 'daily', 'chronic', 'blocked', 'failing', 'broken', 'timeout', 'missed', 'overcrowded'];
+  const highTerms = ['repeated', 'every day', 'daily', 'chronic', 'blocked', 'failing', 'broken', 'timeout', 'missed', 'overcrowded', 'oven', 'stranded'];
 
   let priority: ComplaintPriority = 'Medium';
   if (criticalTerms.some((t) => normalized.includes(t)) || affectedPeopleCount >= 20) {
@@ -377,11 +477,22 @@ function ruleBasedClassify(
   }
 
   const requiresImmediateAttention = priority === 'Critical' || affectedPeopleCount >= 10;
-  const confidence = Math.min(89, 64 + bestHits * 6);
+  const confidence = Math.min(91, 64 + bestHits * 6);
   const detectedLanguage: ComplaintLanguage = hasDevanagari ? 'hi' : 'en';
   const translatedSummary = hasDevanagari
     ? `[Rule-Based Hindi Summary] Reported ${category} issue at ${location || 'site'} affecting ${affectedPeopleCount} person(s): ${rootCauseHypothesis}`
     : undefined;
+
+  const concepts = extractSemanticConcepts(`${title} ${description}`);
+  const confidenceFactors: string[] = [
+    `Domain classification matched ${bestHits} ${category} indicator(s)`,
+    ...(concepts.length > 0
+      ? [`Semantic concept anchor: ${concepts.map((c) => c.label).join(', ')}`]
+      : []),
+    ...(affectedPeopleCount >= 5
+      ? [`Multi-person operational impact (${affectedPeopleCount} affected)`]
+      : []),
+  ];
 
   return {
     category,
@@ -390,6 +501,7 @@ function ruleBasedClassify(
     rootCauseHypothesis,
     recommendedPrevention,
     confidence,
+    confidenceFactors,
     requiresImmediateAttention,
     detectedLanguage,
     translatedSummary,
@@ -427,7 +539,7 @@ export async function analyzeComplaintWithIntelligence(
   );
 
   let matchedCluster: PreSubmitAnalysis['matchedCluster'];
-  const topClustered = similarComplaints.find((m) => m.clusterId && m.similarityScore >= 36);
+  const topClustered = similarComplaints.find((m) => m.clusterId && m.similarityScore >= 34);
   if (topClustered?.clusterId) {
     const cluster = existingClusters.find((cl) => cl.id === topClustered.clusterId);
     if (cluster) {
@@ -455,7 +567,7 @@ export async function analyzeComplaintWithIntelligence(
         rootCause: c.rootCauseStatement,
       }));
 
-      const prompt = `Analyze this incoming grievance (which may be in English or Hindi) and return structured classification, priority, sentiment, English translation summary if Hindi, root cause hypothesis, and preventive recommendation.
+      const prompt = `Analyze this incoming grievance (which may be in English or Hindi) and return structured classification, priority, sentiment, English translation summary if Hindi, root cause hypothesis, explainable confidence factors, and preventive recommendation.
 
 Complaint Title: ${input.title}
 Complaint Description: ${input.description}
@@ -478,8 +590,9 @@ Rules:
 - Department MUST be one of: Facilities & Engineering, IT & Network Systems, Campus & Fleet Transit, Administration & Records, Physical Security.
 - Sentiment MUST be one of: Negative, Neutral, Positive.
 - frustrationScore MUST be integer 0-100.
+- confidenceFactors MUST be 2-4 concise plain-text reasons justifying the confidence percentage.
 - If the complaint is written in Hindi, provide a concise English translation in translatedSummary; otherwise return empty string.
-- Set matchedClusterId to one of the existing cluster IDs only if it stems from the same root cause.`;
+- Set matchedClusterId to one of the existing cluster IDs only if it stems from the same root cause (even if paraphrased).`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -498,6 +611,7 @@ Rules:
               rootCauseHypothesis: { type: Type.STRING },
               recommendedPrevention: { type: Type.STRING },
               confidence: { type: Type.INTEGER },
+              confidenceFactors: { type: Type.ARRAY, items: { type: Type.STRING } },
               matchedClusterId: { type: Type.STRING },
             },
             required: [
@@ -524,6 +638,7 @@ Rules:
         rootCauseHypothesis?: string;
         recommendedPrevention?: string;
         confidence?: number;
+        confidenceFactors?: string[];
         matchedClusterId?: string;
       };
 
@@ -570,6 +685,14 @@ Rules:
         }
       }
 
+      const confidenceFactors =
+        parsed.confidenceFactors && parsed.confidenceFactors.length > 0
+          ? parsed.confidenceFactors
+          : [
+              ...fallbackRule.confidenceFactors,
+              ...(matchedCluster ? [`Aligned with cluster ${matchedCluster.id}`] : []),
+            ];
+
       return {
         suggestedCategory,
         suggestedDepartment: parsed.suggestedDepartment || fallbackRule.department,
@@ -587,6 +710,7 @@ Rules:
         recommendedPrevention:
           parsed.recommendedPrevention || fallbackRule.recommendedPrevention,
         confidence: Math.min(98, Math.max(55, Number(parsed.confidence) || 84)),
+        confidenceFactors,
         analysisSource: 'gemini_ai',
         notice: 'Generated by Gemini AI NLP model (unverified hypothesis until reviewed by an administrator).',
         similarComplaints,
@@ -605,6 +729,18 @@ Rules:
     sentimentInfo.affectedPeopleCount
   );
 
+  const confidenceFactors = [
+    ...ruleResult.confidenceFactors,
+    ...(similarComplaints[0]
+      ? [
+          `Semantic similarity ${similarComplaints[0].similarityScore}% with ${similarComplaints[0].complaintId}`,
+        ]
+      : []),
+    ...(matchedCluster
+      ? [`Historical cluster alignment: ${matchedCluster.id} (${matchedCluster.complaintCount} reports)`]
+      : []),
+  ];
+
   return {
     suggestedCategory: ruleResult.category,
     suggestedDepartment:
@@ -621,9 +757,10 @@ Rules:
     translatedSummary: ruleResult.translatedSummary,
     rootCauseHypothesis: ruleResult.rootCauseHypothesis,
     recommendedPrevention: ruleResult.recommendedPrevention,
-    confidence: ruleResult.confidence,
+    confidence: Math.min(94, ruleResult.confidence + (matchedCluster ? 4 : 0)),
+    confidenceFactors,
     analysisSource: 'rule_based',
-    notice: 'Generated by deterministic Rule-Based NLP engine (live Gemini API key not configured).',
+    notice: 'Generated by deterministic Semantic Concept + Rule-Based NLP engine (live Gemini API key not configured).',
     similarComplaints,
     matchedCluster,
   };
@@ -681,13 +818,15 @@ export async function answerIntelligenceQuestion(
       }));
 
       const prompt = `You are the GRIP Intelligence Assistant for the GRIP AI Grievance Root Cause & Prevention platform.
-Answer the administrator's question strictly using the provided live dataset, department scorecard, predictive estimates, sentiment metrics, and preventive action records.
+Answer the administrator's question strictly using the provided live dataset, Prevention Effectiveness Score (PES), Cross-Department Relationship Engine links, department scorecard, predictive estimates, sentiment metrics, and preventive action records.
 Cite specific Cluster IDs (CLU-xxx), Action IDs (PA-xxx), and Complaint IDs (GRV-2026-xxxx).
 Label any future risk projection as an estimate, not a guaranteed outcome.
 
 Question: "${question}"
 
 Live KPIs: ${JSON.stringify(analytics.kpis)}
+Prevention Effectiveness Score (PES): ${JSON.stringify(analytics.pesMetrics)}
+Cross-Department & Temporal Relationships: ${JSON.stringify(analytics.crossRelationships)}
 Department Scorecard: ${JSON.stringify(analytics.departmentScorecard)}
 Predictive Estimates: ${JSON.stringify(analytics.predictiveAnalytics)}
 Sentiment Breakdown: ${JSON.stringify(analytics.sentimentBreakdown)}
@@ -719,7 +858,7 @@ Recent Complaints: ${JSON.stringify(compactComplaints)}`;
         return {
           answer: parsed.answer,
           source: 'gemini_ai',
-          sourceNote: 'GRIP Intelligence Assistant (Gemini AI grounded on live records).',
+          sourceNote: 'GRIP Intelligence Assistant (Gemini AI grounded on live SQLite records).',
           referencedClusterIds: parsed.referencedClusterIds ?? [],
           referencedComplaintIds: parsed.referencedComplaintIds ?? [],
           suggestedFollowUps: parsed.suggestedFollowUps ?? [
@@ -801,13 +940,13 @@ Recent Complaints: ${JSON.stringify(compactComplaints)}`;
           deptClusters.map((c) => `${c.id} (${c.title})`).join(', ') || 'None'
         }`
       : 'No department scorecard records available.';
-  } else if (q.includes('worked') || q.includes('previous') || q.includes('effective')) {
+  } else if (q.includes('worked') || q.includes('previous') || q.includes('effective') || q.includes('pes')) {
     referencedClusterIds = preventiveActions.map((p) => p.clusterId);
     answer =
-      `Overall Prevention Effectiveness is ${analytics.kpis.overallPreventionEffectiveness}%.\n\n` +
+      `Prevention Effectiveness Score (PES) is currently ${analytics.pesMetrics.score}% (${analytics.pesMetrics.verifiedEffectiveCount} verified effective, ${analytics.pesMetrics.recurredCount} recurred).\n\n` +
       `• Working Measures (${effectiveActions.length}): ${
         effectiveActions
-          .map((a) => `${a.id} (${a.title} — ${a.effectivenessRate}% reduction, ${a.postActionComplaints} post-fix reports)`)
+          .map((a) => `${a.id} (${a.status} — ${a.effectivenessRate}% reduction, ${a.postActionComplaints} post-fix reports)`)
           .join('; ') || 'None yet'
       }\n` +
       `• Ineffective / Recurred (${recurredActions.length}): ${
@@ -828,17 +967,16 @@ Recent Complaints: ${JSON.stringify(compactComplaints)}`;
     answer =
       `GRIP AI Live Intelligence Brief:\n` +
       `• Total Complaints: ${analytics.kpis.totalComplaints} (${analytics.kpis.criticalComplaints} Critical, ${analytics.kpis.overdueComplaints} Overdue)\n` +
-      `• Repeat Rate: ${analytics.kpis.repeatRatePercent}% | User Satisfaction: ${analytics.kpis.userSatisfactionScore}/5\n` +
-      `• Negative Sentiment Share: ${Math.round(
-        (analytics.sentimentBreakdown.negative / Math.max(1, analytics.kpis.totalComplaints)) * 100
-      )}% (Avg frustration ${analytics.sentimentBreakdown.avgFrustration}/100)\n` +
+      `• Repeat Rate: ${analytics.kpis.repeatRatePercent}% | Prevention Effectiveness Score (PES): ${analytics.pesMetrics.score}%\n` +
+      `• Cross-Department / Zone Links Detected: ${analytics.crossRelationships.length}\n` +
+      `• User Satisfaction: ${analytics.kpis.userSatisfactionScore}/5\n` +
       `• Highest Est. Recurrence Risk: ${highestRiskPred?.category ?? 'N/A'} (${highestRiskPred?.estimatedRecurrenceProbability ?? 0}% estimate — not a guaranteed outcome).`;
   }
 
   return {
     answer,
     source: 'rule_based',
-    sourceNote: 'Rule-based analysis grounded on live database records (Gemini API key not configured).',
+    sourceNote: 'Deterministic NLP analysis grounded on live SQLite records (Gemini API key not configured).',
     referencedClusterIds,
     referencedComplaintIds,
     suggestedFollowUps: [

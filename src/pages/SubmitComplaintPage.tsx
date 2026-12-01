@@ -287,6 +287,13 @@ export function SubmitComplaintPage({ onNavigate }: { onNavigate: (route: AppRou
           <p className="mt-2 leading-relaxed text-slate-700">
             {complaint.aiRootCauseHypothesis}
           </p>
+          {triaged.confidenceFactors && triaged.confidenceFactors.length > 0 && (
+            <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-slate-600">
+              {triaged.confidenceFactors.map((factor, idx) => (
+                <li key={idx}>{factor}</li>
+              ))}
+            </ul>
+          )}
           <p className="mt-2 text-slate-500">{triaged.notice}</p>
           {complaint.clusterId && (
             <div className="mt-3 flex items-center gap-2 border-t border-slate-200 pt-2.5 font-medium text-slate-900">
@@ -634,6 +641,18 @@ export function SubmitComplaintPage({ onNavigate }: { onNavigate: (route: AppRou
                 <p className="mt-1 leading-relaxed text-slate-600">
                   {analysis.rootCauseHypothesis}
                 </p>
+                {analysis.confidenceFactors && analysis.confidenceFactors.length > 0 && (
+                  <div className="mt-2 rounded border border-slate-200 bg-slate-50 p-2.5">
+                    <p className="text-[11px] font-semibold text-slate-700">
+                      Explainable Confidence Evidence ({analysis.confidence}%)
+                    </p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-slate-600">
+                      {analysis.confidenceFactors.map((f, idx) => (
+                        <li key={idx}>{f}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
               {analysis.matchedCluster && (

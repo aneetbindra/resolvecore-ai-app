@@ -198,6 +198,66 @@ export function LandingPage({ onNavigate }: { onNavigate: (route: AppRoute) => v
         </div>
       </section>
 
+      {/* Problem Statement Comparison: Traditional Ticket Silos vs GRIP AI */}
+      <section className="border-b border-slate-200 bg-white py-14">
+        <div className="mx-auto max-w-7xl px-6">
+          <div className="max-w-3xl">
+            <p className="text-xs font-medium text-slate-500">Why Conventional Portals Fail</p>
+            <h2 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-950">
+              Closing tickets symptom-by-symptom hides systemic failure patterns.
+            </h2>
+          </div>
+
+          <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-6">
+              <p className="font-mono text-xs font-semibold text-slate-500">
+                Traditional Grievance Systems
+              </p>
+              <ul className="mt-4 space-y-3 text-sm text-slate-600">
+                <li>
+                  <span className="font-semibold text-slate-900">Isolated Ticket Silos:</span>{' '}
+                  Paraphrased complaints from different floors or shifts are closed independently
+                  without cross-zone grouping.
+                </li>
+                <li>
+                  <span className="font-semibold text-slate-900">Symptom Patching Only:</span>{' '}
+                  Manual resets or temporary workarounds close the ticket, leaving the underlying
+                  mechanical or policy failure intact.
+                </li>
+                <li>
+                  <span className="font-semibold text-slate-900">Zero Post-Fix Verification:</span>{' '}
+                  Once closed, teams have no Fix Tracker to detect when the exact same problem
+                  reappears weeks later.
+                </li>
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-slate-900 bg-slate-950 p-6 text-slate-200">
+              <p className="font-mono text-xs font-semibold text-emerald-400">
+                GRIP AI Closed-Loop Architecture
+              </p>
+              <ul className="mt-4 space-y-3 text-sm">
+                <li>
+                  <span className="font-semibold text-white">Semantic &amp; Cross-Zone Clustering:</span>{' '}
+                  Matches paraphrased complaints across buildings, departments, and time periods
+                  into shared Root Cause Clusters.
+                </li>
+                <li>
+                  <span className="font-semibold text-white">Verified Root Cause Governance:</span>{' '}
+                  Separates AI hypotheses (with confidence factors) from Admin-Verified findings
+                  before permanent remediation.
+                </li>
+                <li>
+                  <span className="font-semibold text-white">Fix Tracker &amp; PES Scoring:</span>{' '}
+                  Monitors post-deployment complaints automatically, alerts on recurrence, and
+                  calculates a live Prevention Effectiveness Score.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Capabilities Asymmetric Grid */}
       <section id="capabilities" className="mx-auto max-w-7xl px-6 py-16 lg:py-20">
         <div className="max-w-2xl">

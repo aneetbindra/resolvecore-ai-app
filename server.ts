@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
   createSessionToken,
@@ -24,6 +24,7 @@ import {
   createNextComplaintId,
   createNextPreventionId,
   getDb,
+  resetSeedDatabase,
   runEscalationSweep,
   sanitizeComplaintForViewer,
   saveDb,
@@ -75,6 +76,8 @@ app.get('/api/public/summary', (_req: Request, res: Response) => {
     activeClustersCount: db.clusters.length,
     repeatRatePercent: analytics.kpis.repeatRatePercent,
     userSatisfactionScore: analytics.kpis.userSatisfactionScore,
+    crossRelationshipsCount: analytics.crossRelationships.length,
+    aiMode: analytics.aiMode,
   });
 });
 
@@ -493,12 +496,18 @@ app.post('/api/complaints', requireAuth, async (req: AuthenticatedRequest, res: 
       }
 
       const relatedActions = db.preventiveActions.filter(
-        (pa) => pa.clusterId === cluster.id && (pa.status === 'Implemented' || pa.status === 'Monitoring')
+        (pa) =>
+          pa.clusterId === cluster.id &&
+          (pa.status === 'Implemented' ||
+            pa.status === 'Monitoring' ||
+            pa.status === 'Verified Effective')
       );
       for (const action of relatedActions) {
         action.postActionComplaints += 1;
         action.recurrenceDetectedAfterAction = true;
         action.status = 'Ineffective - Recurred';
+        action.verifiedEffectiveAt = undefined;
+        action.verificationNote = `Fix Tracker alerted: ${id} recurred under ${cluster.id} after action closure.`;
         action.effectivenessRate = Math.max(
           10,
           Math.round(
@@ -513,7 +522,7 @@ app.post('/api/complaints', requireAuth, async (req: AuthenticatedRequest, res: 
           targetRole: 'admin',
           severity: 'critical',
           title: `Post-Action Recurrence Detected: ${cluster.id}`,
-          message: `New complaint ${id} matched ${cluster.title} after preventive action ${action.id} was marked Implemented.`,
+          message: `New complaint ${id} matched ${cluster.title} after preventive action ${action.id} was marked Implemented/Verified.`,
           relatedId: cluster.id,
         });
       }
@@ -600,6 +609,7 @@ app.post('/api/complaints', requireAuth, async (req: AuthenticatedRequest, res: 
     duplicateMatches: analysis.similarComplaints,
     aiRootCauseHypothesis: analysis.rootCauseHypothesis,
     aiConfidence: analysis.confidence,
+    confidenceFactors: analysis.confidenceFactors,
     analysisSource: analysis.analysisSource,
     isRepeatComplaint,
     history: [
@@ -1052,6 +1062,7 @@ app.post('/api/prevention', requireAuth, requireAdmin, (req: AuthenticatedReques
     status: 'Scheduled' as PreventionStatus,
     priority: priority ?? 'High',
     targetDate: targetDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+    verificationWindowDays: 30,
     preActionComplaints: cluster.complaintIds.length,
     postActionComplaints: 0,
     effectivenessRate: 0,
@@ -1092,10 +1103,11 @@ app.patch('/api/prevention/:id', requireAuth, requireAdmin, (req: AuthenticatedR
     return;
   }
 
-  const { status, ownerName, targetDate } = req.body as {
+  const { status, ownerName, targetDate, verificationNote } = req.body as {
     status?: PreventionStatus;
     ownerName?: string;
     targetDate?: string;
+    verificationNote?: string;
   };
 
   const now = new Date().toISOString();
@@ -1105,13 +1117,14 @@ app.patch('/api/prevention/:id', requireAuth, requireAdmin, (req: AuthenticatedR
     'In Progress',
     'Implemented',
     'Monitoring',
+    'Verified Effective',
     'Ineffective - Recurred',
   ];
 
   if (status && validStatuses.includes(status)) {
     action.status = status;
-    if (status === 'Implemented') {
-      action.implementedAt = now;
+    if (status === 'Implemented' || status === 'Monitoring') {
+      action.implementedAt = action.implementedAt ?? now;
       action.recurrenceDetectedAfterAction = false;
       action.effectivenessRate = Math.max(action.effectivenessRate, 85);
       const cluster = db.clusters.find((cl) => cl.id === action.clusterId);
@@ -1120,10 +1133,35 @@ app.patch('/api/prevention/:id', requireAuth, requireAdmin, (req: AuthenticatedR
         cluster.recurrenceVelocity = 'Monitoring post-implementation';
         cluster.updatedAt = now;
       }
+    } else if (status === 'Verified Effective') {
+      action.implementedAt = action.implementedAt ?? now;
+      action.verifiedEffectiveAt = now;
+      action.recurrenceDetectedAfterAction = false;
+      action.effectivenessRate =
+        action.postActionComplaints === 0
+          ? 100
+          : Math.max(
+              50,
+              Math.round(
+                ((action.preActionComplaints - action.postActionComplaints) /
+                  Math.max(1, action.preActionComplaints)) *
+                  100
+              )
+            );
+      const cluster = db.clusters.find((cl) => cl.id === action.clusterId);
+      if (cluster) {
+        cluster.recurrenceAlert = false;
+        cluster.recurrenceVelocity = 'Verified stabilized (0 post-fix recurrences)';
+        cluster.updatedAt = now;
+      }
+    } else if (status === 'Ineffective - Recurred') {
+      action.recurrenceDetectedAfterAction = true;
+      action.verifiedEffectiveAt = undefined;
     }
   }
   if (ownerName?.trim()) action.ownerName = ownerName.trim();
   if (targetDate?.trim()) action.targetDate = targetDate.trim();
+  if (verificationNote?.trim()) action.verificationNote = verificationNote.trim();
   action.updatedAt = now;
 
   addAuditLog(db, {
@@ -1138,6 +1176,126 @@ app.patch('/api/prevention/:id', requireAuth, requireAdmin, (req: AuthenticatedR
 
   saveDb(db);
   res.json({ preventiveAction: action });
+});
+
+// Fix Tracker Verification Endpoint (Admin confirms fix held OR records recurrence)
+app.post('/api/prevention/:id/verify', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const db = getDb();
+  const action = db.preventiveActions.find((pa) => pa.id === req.params.id);
+  if (!action) {
+    res.status(404).json({ error: 'Preventive action not found.' });
+    return;
+  }
+
+  const { outcome, verificationNote, verificationWindowDays } = req.body as {
+    outcome?: 'verified_effective' | 'recurred';
+    verificationNote?: string;
+    verificationWindowDays?: number;
+  };
+
+  if (outcome !== 'verified_effective' && outcome !== 'recurred') {
+    res.status(400).json({ error: 'Verification outcome must be "verified_effective" or "recurred".' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  if (typeof verificationWindowDays === 'number' && verificationWindowDays >= 7) {
+    action.verificationWindowDays = Math.round(verificationWindowDays);
+  }
+
+  const cluster = db.clusters.find((cl) => cl.id === action.clusterId);
+
+  if (outcome === 'verified_effective') {
+    action.implementedAt = action.implementedAt ?? now;
+    action.verifiedEffectiveAt = now;
+    action.status = 'Verified Effective';
+    action.recurrenceDetectedAfterAction = false;
+    action.effectivenessRate =
+      action.postActionComplaints === 0
+        ? 100
+        : Math.max(
+            50,
+            Math.round(
+              ((action.preActionComplaints - action.postActionComplaints) /
+                Math.max(1, action.preActionComplaints)) *
+                100
+            )
+          );
+    action.verificationNote =
+      verificationNote?.trim() ||
+      `Verified by ${req.authUser!.name}: zero repeat complaints returned across ${
+        action.verificationWindowDays ?? 30
+      }-day monitoring window.`;
+
+    if (cluster) {
+      cluster.recurrenceAlert = false;
+      cluster.recurrenceVelocity = 'Verified stabilized (0 post-fix recurrences)';
+      cluster.updatedAt = now;
+    }
+
+    addNotification(db, {
+      targetRole: 'admin',
+      severity: 'resolved',
+      title: `Preventive Fix Verified Effective: ${action.id}`,
+      message: `${action.title} confirmed 0 post-fix recurrences (${action.effectivenessRate}% PES contribution).`,
+      relatedId: action.clusterId,
+    });
+  } else {
+    action.status = 'Ineffective - Recurred';
+    action.verifiedEffectiveAt = undefined;
+    action.recurrenceDetectedAfterAction = true;
+    action.postActionComplaints += 1;
+    action.effectivenessRate = Math.max(
+      10,
+      Math.round(
+        ((action.preActionComplaints - action.postActionComplaints) /
+          Math.max(1, action.preActionComplaints)) *
+          100
+      )
+    );
+    action.verificationNote =
+      verificationNote?.trim() ||
+      `Fix Tracker recorded recurrence after deployment. Root cause re-evaluation required.`;
+
+    if (cluster) {
+      cluster.recurrenceAlert = true;
+      cluster.recurrenceVelocity = 'Recurred post-intervention';
+      cluster.updatedAt = now;
+    }
+
+    addNotification(db, {
+      targetRole: 'admin',
+      severity: 'critical',
+      title: `Fix Verification Failed: ${action.id}`,
+      message: `${action.clusterId} recurred during monitoring window. Re-open root cause investigation.`,
+      relatedId: action.clusterId,
+    });
+  }
+
+  action.updatedAt = now;
+  addAuditLog(db, {
+    actorId: req.authUser!.userId,
+    actorName: req.authUser!.name,
+    actorRole: 'admin',
+    action: outcome === 'verified_effective' ? 'Verified Fix Effective' : 'Flagged Fix Recurrence',
+    targetType: 'prevention',
+    targetId: action.id,
+    details: action.verificationNote,
+  });
+
+  saveDb(db);
+  res.json({ preventiveAction: action });
+});
+
+// Admin Demo Sandbox Reset (restores clean SQLite baseline for repeatable live verification)
+app.post('/api/demo/reset', requireAuth, requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const db = resetSeedDatabase(req.authUser!.name);
+  res.json({
+    ok: true,
+    message: 'SQLite database restored to clean baseline.',
+    totalComplaints: db.complaints.length,
+    totalClusters: db.clusters.length,
+  });
 });
 
 // Admin Analytics endpoint (supports heatmap Department & Category filtering)
@@ -1222,6 +1380,20 @@ app.post('/api/notifications/read-all', requireAuth, (req: AuthenticatedRequest,
 app.get('/api/audit-logs', requireAuth, requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
   const db = getDb();
   res.json({ auditLogs: db.auditLogs.slice(0, 120) });
+});
+
+// Malformed JSON and API Error Handler (no stack traces leaked)
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    next(err);
+    return;
+  }
+  if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+    res.status(400).json({ error: 'Malformed JSON request payload.' });
+    return;
+  }
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: 'Internal server error processing request.' });
 });
 
 async function startServer(): Promise<void> {

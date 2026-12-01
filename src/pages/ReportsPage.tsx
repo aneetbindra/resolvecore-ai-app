@@ -194,7 +194,13 @@ export function ReportsPage() {
   }
 
   function exportCsv() {
-    const escape = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const escape = (val: unknown) => {
+      let str = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
+    };
     let header: string[] = [];
     let body: string[] = [];
 
@@ -238,6 +244,7 @@ export function ReportsPage() {
         'PreComplaints',
         'PostComplaints',
         'EffectivenessRate',
+        'VerificationNote',
       ];
       body = actions
         .filter((a) => deptFilter === 'All' || a.department === deptFilter)
@@ -252,6 +259,7 @@ export function ReportsPage() {
             a.preActionComplaints,
             a.postActionComplaints,
             a.effectivenessRate,
+            a.verificationNote || '',
           ]
             .map(escape)
             .join(',')
