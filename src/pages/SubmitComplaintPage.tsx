@@ -513,12 +513,15 @@ export function SubmitComplaintPage({ onNavigate }: { onNavigate: (route: AppRou
 
         {/* Evidence Upload with Client Compression */}
         <div>
-          <label className="block text-xs font-medium text-slate-700">
+          <span className="block text-xs font-medium text-slate-700">
             Supporting Evidence (Optional · JPG, PNG, WEBP, PDF, TXT · Max 2 MB)
-          </label>
-          <label className="mt-1.5 flex cursor-pointer items-center justify-between rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-600 hover:border-slate-400">
+          </span>
+          <label
+            htmlFor="grv-attachment"
+            className="mt-1.5 flex cursor-pointer items-center justify-between rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-600 hover:border-slate-400 focus-within:ring-2 focus-within:ring-slate-900"
+          >
             <span className="inline-flex items-center gap-2">
-              <FileUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
+              <FileUp className="h-4 w-4 text-slate-600" aria-hidden="true" />
               {compressingFile
                 ? 'Compressing image before upload…'
                 : attachment
@@ -528,6 +531,7 @@ export function SubmitComplaintPage({ onNavigate }: { onNavigate: (route: AppRou
                 : 'Images are automatically compressed before secure server storage'}
             </span>
             <input
+              id="grv-attachment"
               type="file"
               accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,image/jpeg,image/png,image/webp,application/pdf,text/plain"
               onChange={handleFileChange}

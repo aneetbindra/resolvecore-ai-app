@@ -39,6 +39,12 @@ export function LandingPage({ onNavigate }: { onNavigate: (route: AppRoute) => v
 
   return (
     <div className="min-h-screen bg-white text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-slate-950 focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
@@ -92,8 +98,9 @@ export function LandingPage({ onNavigate }: { onNavigate: (route: AppRoute) => v
         </div>
       </header>
 
-      {/* Hero Split */}
-      <section id="top" className="border-b border-slate-200 bg-slate-50/70">
+      <main id="main-content" tabIndex={-1} className="focus:outline-none">
+        {/* Hero Split */}
+        <section id="top" className="border-b border-slate-200 bg-slate-50/70">
         <div className="mx-auto max-w-7xl px-6 py-14 lg:py-20">
           <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12">
             <div className="flex flex-col justify-between lg:col-span-6">
@@ -436,18 +443,20 @@ export function LandingPage({ onNavigate }: { onNavigate: (route: AppRoute) => v
         </div>
       </section>
 
+      </main>
+
       {/* Quiet Footer */}
       <footer className="border-t border-slate-200 bg-slate-50 py-10">
         <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 px-6 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <ShieldCheck className="h-4 w-4 text-slate-700" aria-hidden="true" />
             <span>GRIP AI</span>
-            <span aria-hidden="true" className="text-slate-400">·</span>
-            <span className="font-normal text-xs text-slate-500">
-              Grievance Root Cause Intelligence & Repeat Prevention
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span className="font-normal text-xs text-slate-600">
+              Grievance Root Cause Intelligence &amp; Repeat Prevention
             </span>
           </div>
-          <div className="flex items-center gap-6 text-xs text-slate-500">
+          <div className="flex items-center gap-6 text-xs text-slate-600">
             <button
               type="button"
               onClick={() => onNavigate('auth')}

@@ -366,7 +366,11 @@ export function ReportsPage() {
       </div>
 
       {exportNotice && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+        >
           {exportNotice}
         </div>
       )}
@@ -426,13 +430,13 @@ export function ReportsPage() {
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-5 py-2.5 font-semibold">Department</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Total</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Pending</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Repeat Freq</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Prev. Completion</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Avg Resolution</th>
-                    <th className="px-5 py-2.5 text-right font-semibold">Score</th>
+                    <th scope="col" className="px-5 py-2.5 font-semibold">Department</th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Total</th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Pending</th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Repeat Freq</th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Prev. Completion</th>
+                    <th scope="col" className="px-4 py-2.5 text-right font-semibold">Avg Resolution</th>
+                    <th scope="col" className="px-5 py-2.5 text-right font-semibold">Score</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -475,11 +479,11 @@ export function ReportsPage() {
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-5 py-2.5 font-semibold">Action ID</th>
-                    <th className="px-4 py-2.5 font-semibold">Initiative</th>
-                    <th className="px-4 py-2.5 font-semibold">Department</th>
-                    <th className="px-4 py-2.5 font-semibold">Status</th>
-                    <th className="px-5 py-2.5 text-right font-semibold">Effectiveness</th>
+                    <th scope="col" className="px-5 py-2.5 font-semibold">Action ID</th>
+                    <th scope="col" className="px-4 py-2.5 font-semibold">Initiative</th>
+                    <th scope="col" className="px-4 py-2.5 font-semibold">Department</th>
+                    <th scope="col" className="px-4 py-2.5 font-semibold">Status</th>
+                    <th scope="col" className="px-5 py-2.5 text-right font-semibold">Effectiveness</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -509,11 +513,11 @@ export function ReportsPage() {
             <table className="w-full border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold whitespace-nowrap">Timestamp</th>
-                  <th className="px-4 py-3 font-semibold whitespace-nowrap">Actor</th>
-                  <th className="px-4 py-3 font-semibold whitespace-nowrap">Action</th>
-                  <th className="px-4 py-3 font-semibold whitespace-nowrap">Target</th>
-                  <th className="px-4 py-3 font-semibold">Details</th>
+                  <th scope="col" className="px-4 py-3 font-semibold whitespace-nowrap">Timestamp</th>
+                  <th scope="col" className="px-4 py-3 font-semibold whitespace-nowrap">Actor</th>
+                  <th scope="col" className="px-4 py-3 font-semibold whitespace-nowrap">Action</th>
+                  <th scope="col" className="px-4 py-3 font-semibold whitespace-nowrap">Target</th>
+                  <th scope="col" className="px-4 py-3 font-semibold">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

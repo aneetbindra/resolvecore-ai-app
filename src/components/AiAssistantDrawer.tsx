@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowUpRight, Bot, Send, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { AssistantResponse } from '../types';
@@ -39,6 +39,15 @@ export function AiAssistantDrawer({
       text: 'Welcome to GRIP Intelligence Assistant. Ask about rising complaint categories, recurring issues, department scorecards, root causes, or preventive action impact using live system records.',
     },
   ]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -91,7 +100,8 @@ export function AiAssistantDrawer({
     <div
       className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]"
       role="dialog"
-      aria-label="GRIP Intelligence Assistant"
+      aria-modal="true"
+      aria-labelledby="assistant-drawer-title"
     >
       <div className="flex h-full w-full max-w-lg flex-col border-l border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -100,10 +110,10 @@ export function AiAssistantDrawer({
               <Bot className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 id="assistant-drawer-title" className="text-sm font-semibold text-slate-900">
                 GRIP Intelligence Assistant
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600">
                 Live data diagnostics, root causes, and prevention outcomes
               </p>
             </div>
@@ -111,10 +121,10 @@ export function AiAssistantDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             aria-label="Close GRIP Intelligence Assistant"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -137,7 +147,7 @@ export function AiAssistantDrawer({
           </div>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4" role="log" aria-live="polite">
           {turns.map((turn) => (
             <div
               key={turn.id}
@@ -150,7 +160,7 @@ export function AiAssistantDrawer({
               <p className="whitespace-pre-line leading-relaxed">{turn.text}</p>
 
               {turn.meta && (
-                <div className="mt-3 border-t border-slate-200 pt-2.5 text-xs text-slate-500">
+                <div className="mt-3 border-t border-slate-200 pt-2.5 text-xs text-slate-600">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-slate-700">
                       {turn.meta.source === 'gemini_ai'
@@ -169,7 +179,7 @@ export function AiAssistantDrawer({
                       <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
-                  <p className="mt-1 text-slate-500">{turn.meta.sourceNote}</p>
+                  <p className="mt-1 text-slate-600">{turn.meta.sourceNote}</p>
                   {(turn.meta.referencedClusterIds.length > 0 ||
                     turn.meta.referencedComplaintIds.length > 0) && (
                     <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px] text-slate-600">
@@ -203,7 +213,10 @@ export function AiAssistantDrawer({
           )}
 
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+            >
               {error}
             </div>
           )}
@@ -213,10 +226,11 @@ export function AiAssistantDrawer({
           <div className="flex items-center gap-2">
             <input
               type="text"
+              aria-label="Ask GRIP Intelligence Assistant"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="Ask GRIP Intelligence Assistant..."
-              className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+              className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-slate-900"
             />
             <button
               type="submit"

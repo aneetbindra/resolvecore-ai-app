@@ -193,7 +193,10 @@ export function UserDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute
       </div>
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+        <div
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+        >
           {error}
         </div>
       )}
@@ -294,7 +297,7 @@ export function UserDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute
                         />
                         <p
                           className={`text-[11px] font-medium ${
-                            completed ? 'text-slate-900' : 'text-slate-400'
+                            completed ? 'text-slate-900' : 'text-slate-600'
                           }`}
                         >
                           {st.label}
@@ -378,6 +381,7 @@ export function UserDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute
                         <div className="flex flex-1 items-center gap-2 sm:max-w-md">
                           <input
                             type="text"
+                            aria-label={`Feedback comment for ${c.id}`}
                             value={draft.comment}
                             onChange={(e) =>
                               setFeedbackDrafts((prev) => ({
@@ -386,7 +390,7 @@ export function UserDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute
                               }))
                             }
                             placeholder="Did the fix hold? Share feedback..."
-                            className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                            className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900"
                           />
                           <button
                             type="button"
@@ -404,12 +408,13 @@ export function UserDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute
                     <div className="flex flex-col gap-2 rounded border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center">
                       <input
                         type="text"
+                        aria-label={`Reason to reopen ${c.id}`}
                         value={reopenReasons[c.id] ?? ''}
                         onChange={(e) =>
                           setReopenReasons((prev) => ({ ...prev, [c.id]: e.target.value }))
                         }
                         placeholder="Problem still occurring? Reason to reopen..."
-                        className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                        className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900"
                       />
                       <button
                         type="button"

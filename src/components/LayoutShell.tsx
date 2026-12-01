@@ -107,6 +107,20 @@ export function LayoutShell({
     return undefined;
   }, [user, authFetch, currentRoute]);
 
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setMobileMenuOpen(false);
+      }
+    }
+    if (notifOpen || mobileMenuOpen) {
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }
+    return undefined;
+  }, [notifOpen, mobileMenuOpen]);
+
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   async function markAllRead() {
@@ -123,6 +137,12 @@ export function LayoutShell({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-slate-950 focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-800 lg:bg-slate-950 lg:text-slate-100">
         <div className="flex h-16 items-center border-b border-slate-800/80 px-6">
           <button
@@ -142,6 +162,7 @@ export function LayoutShell({
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => onNavigate(item.id)}
                 className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
                   active
@@ -179,9 +200,15 @@ export function LayoutShell({
       </aside>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile workspace navigation"
+        >
           <div
             className="fixed inset-0 bg-slate-950/50"
+            aria-hidden="true"
             onClick={() => setMobileMenuOpen(false)}
           />
           <div className="relative flex w-64 max-w-[80vw] flex-col bg-slate-950 text-slate-100">
@@ -190,13 +217,13 @@ export function LayoutShell({
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded p-1.5 text-slate-400 hover:text-white"
+                className="rounded p-1.5 text-slate-300 hover:text-white"
                 aria-label="Close navigation menu"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 px-3 py-4">
+            <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Mobile Navigation">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = currentRoute === item.id;
@@ -204,6 +231,7 @@ export function LayoutShell({
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => {
                       onNavigate(item.id);
                       setMobileMenuOpen(false);
@@ -261,6 +289,8 @@ export function LayoutShell({
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
+                aria-expanded={notifOpen}
+                aria-haspopup="true"
                 className="relative inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 aria-label="Notifications"
               >
@@ -345,7 +375,7 @@ export function LayoutShell({
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-8">
+        <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-8 focus:outline-none">
           <div className="mx-auto max-w-7xl">{children}</div>
         </main>
       </div>

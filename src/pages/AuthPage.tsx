@@ -60,7 +60,7 @@ export function AuthPage({ onNavigate }: { onNavigate: (route: AppRoute) => void
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto flex max-w-6xl flex-col px-6 py-8">
+      <main id="main-content" className="mx-auto flex max-w-6xl flex-col px-6 py-8">
         <div>
           <button
             type="button"
@@ -199,8 +199,8 @@ export function AuthPage({ onNavigate }: { onNavigate: (route: AppRoute) => void
                         required
                         value={adminAccessCode}
                         onChange={(e) => setAdminAccessCode(e.target.value)}
-                        placeholder="Enter access code (demo: RESOLVE-ADMIN-2026)"
-                        className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                        placeholder="Enter server-configured admin access code"
+                        className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900"
                       />
                     </div>
                   )}
@@ -343,7 +343,7 @@ export function AuthPage({ onNavigate }: { onNavigate: (route: AppRoute) => void
             </div>
           </div>
         </div>
-      </div>
+      </main>
 
       <TrackReferenceModal open={trackOpen} onClose={() => setTrackOpen(false)} />
     </div>

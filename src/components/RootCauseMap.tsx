@@ -229,9 +229,20 @@ export function RootCauseMap({
                 key={cl.id}
                 transform={`translate(${pos.x - 115}, ${pos.y - 20})`}
                 className="cursor-pointer"
+                tabIndex={0}
+                role="button"
+                aria-pressed={isSelected}
+                aria-label={`Focus root cause cluster ${cl.id}: ${cl.title} (${cl.complaintIds.length} reports)`}
                 onClick={() => {
                   setSelectedId(cl.id);
                   onSelectCluster?.(cl.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedId(cl.id);
+                    onSelectCluster?.(cl.id);
+                  }
                 }}
               >
                 <rect

@@ -34,7 +34,7 @@ const DEPARTMENTS = [
 ];
 
 function getHeatCellClass(count: number): string {
-  if (count === 0) return 'bg-slate-50 text-slate-400';
+  if (count === 0) return 'bg-slate-50 text-slate-600';
   if (count === 1) return 'bg-slate-200 text-slate-800';
   if (count === 2) return 'bg-orange-100 text-orange-900 font-semibold';
   return 'bg-red-100 text-red-900 font-bold';
@@ -434,13 +434,20 @@ export function AdminDashboardPage({ onNavigate }: { onNavigate: (route: AppRout
       </section>
 
       {escalationNotice && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900"
+        >
           {escalationNotice}
         </div>
       )}
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800">
+        <div
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800"
+        >
           {error}
         </div>
       )}
@@ -558,14 +565,28 @@ export function AdminDashboardPage({ onNavigate }: { onNavigate: (route: AppRout
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2.5 pr-4 font-semibold">Department</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Total</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Pending</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Avg Resolution</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Repeat Freq</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Preventive Completion</th>
-                <th className="py-2.5 pl-4 text-right font-semibold">Score</th>
+              <tr className="border-b border-slate-200 text-slate-600">
+                <th scope="col" className="py-2.5 pr-4 font-semibold">
+                  Department
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                  Total
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                  Pending
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                  Avg Resolution
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                  Repeat Freq
+                </th>
+                <th scope="col" className="px-3 py-2.5 text-right font-semibold">
+                  Preventive Completion
+                </th>
+                <th scope="col" className="py-2.5 pl-4 text-right font-semibold">
+                  Score
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -701,14 +722,22 @@ export function AdminDashboardPage({ onNavigate }: { onNavigate: (route: AppRout
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2.5 pr-4 font-medium">Location / Zone</th>
+              <tr className="border-b border-slate-200 text-slate-600">
+                <th scope="col" className="py-2.5 pr-4 font-medium">
+                  Location / Zone
+                </th>
                 {HEATMAP_CATEGORIES.map((cat) => (
-                  <th key={cat} className="px-3 py-2.5 text-center font-medium whitespace-nowrap">
+                  <th
+                    scope="col"
+                    key={cat}
+                    className="px-3 py-2.5 text-center font-medium whitespace-nowrap"
+                  >
                     {cat}
                   </th>
                 ))}
-                <th className="py-2.5 pl-4 text-right font-medium">Total</th>
+                <th scope="col" className="py-2.5 pl-4 text-right font-medium">
+                  Total
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

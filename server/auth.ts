@@ -40,6 +40,12 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
+export function timingSafeEqualStrings(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
 export function createSessionToken(payload: Omit<SessionPayload, 'exp'>): string {
   const fullPayload: SessionPayload = {
     ...payload,
@@ -64,7 +70,14 @@ export function verifySessionToken(token: string): SessionPayload | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
+    if (
+      !parsed ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < Date.now() ||
+      typeof parsed.userId !== 'string' ||
+      typeof parsed.email !== 'string' ||
+      (parsed.role !== 'user' && parsed.role !== 'admin')
+    ) {
       return null;
     }
     return parsed;
@@ -99,4 +112,38 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
     return;
   }
   next();
+}
+
+export function createRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  message: string;
+}) {
+  const hits = new Map<string, number[]>();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const windowStart = now - options.windowMs;
+
+    const recent = (hits.get(key) ?? []).filter((ts) => ts > windowStart);
+    if (recent.length >= options.maxRequests) {
+      res.setHeader('Retry-After', String(Math.ceil(options.windowMs / 1000)));
+      res.status(429).json({ error: options.message });
+      return;
+    }
+
+    recent.push(now);
+    hits.set(key, recent);
+
+    if (hits.size > 500) {
+      for (const [k, timestamps] of hits.entries()) {
+        if (timestamps.every((ts) => ts <= windowStart)) {
+          hits.delete(k);
+        }
+      }
+    }
+
+    next();
+  };
 }

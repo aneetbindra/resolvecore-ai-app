@@ -4,14 +4,17 @@ dotenv.config();
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
+  createRateLimiter,
   createSessionToken,
   hashPassword,
   requireAdmin,
   requireAuth,
+  timingSafeEqualStrings,
   verifyPassword,
 } from './server/auth.ts';
 import type { AuthenticatedRequest } from './server/auth.ts';
@@ -47,8 +50,6 @@ import type {
 } from './src/types.ts';
 
 const PORT = 3000;
-const app = express();
-app.use(express.json({ limit: '5mb' }));
 
 const ALLOWED_ATTACHMENT_MIME: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -57,6 +58,51 @@ const ALLOWED_ATTACHMENT_MIME: Record<string, string> = {
   'application/pdf': '.pdf',
   'text/plain': '.txt',
 };
+
+const SAFE_ID_REGEX = /^[A-Za-z0-9-]{2,40}$/;
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isSafeIdParam(id: string | undefined): boolean {
+  return typeof id === 'string' && SAFE_ID_REGEX.test(id);
+}
+
+export function createApp(): Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (req.path.startsWith('/api/auth') || req.path === '/api/complaints/track') {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '5mb' }));
+
+  const authRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    message: 'Too many authentication attempts. Please wait a minute and try again.',
+  });
+
+  const trackRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    message: 'Too many confidential lookup attempts. Please wait a minute and try again.',
+  });
+
+  app.param('id', (req: Request, res: Response, next: NextFunction, value: string) => {
+    if (!isSafeIdParam(value)) {
+      res.status(400).json({ error: 'Invalid resource identifier format.' });
+      return;
+    }
+    next();
+  });
 
 // Health check
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -82,7 +128,7 @@ app.get('/api/public/summary', (_req: Request, res: Response) => {
 });
 
 // Secure Confidential Tracking by Reference ID + Tracking Code (zero PII)
-app.post('/api/complaints/track', (req: Request, res: Response) => {
+app.post('/api/complaints/track', trackRateLimiter, (req: Request, res: Response) => {
   const { complaintId, trackingCode } = req.body as {
     complaintId?: string;
     trackingCode?: string;
@@ -124,7 +170,7 @@ app.post('/api/complaints/track', (req: Request, res: Response) => {
 });
 
 // Authentication routes
-app.post('/api/auth/register', (req: Request, res: Response) => {
+app.post('/api/auth/register', authRateLimiter, (req: Request, res: Response) => {
   const { name, email, password, department, role, adminAccessCode } = req.body as {
     name?: string;
     email?: string;
@@ -137,17 +183,22 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   const cleanName = (name ?? '').trim();
   const cleanEmail = (email ?? '').trim().toLowerCase();
   const cleanPassword = password ?? '';
+  const cleanDepartment = (department ?? 'General Operations').trim() || 'General Operations';
 
-  if (cleanName.length < 2) {
-    res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+  if (cleanName.length < 2 || cleanName.length > 100) {
+    res.status(400).json({ error: 'Full name must be between 2 and 100 characters.' });
     return;
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+  if (cleanEmail.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Please provide a valid email address.' });
     return;
   }
-  if (cleanPassword.length < 8) {
-    res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (cleanPassword.length < 8 || cleanPassword.length > 128) {
+    res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    return;
+  }
+  if (cleanDepartment.length > 80) {
+    res.status(400).json({ error: 'Department name must not exceed 80 characters.' });
     return;
   }
 
@@ -160,14 +211,15 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   let assignedRole: 'user' | 'admin' = 'user';
   if (role === 'admin') {
     const configuredCode = process.env.ADMIN_ACCESS_CODE?.trim();
-    if (configuredCode && adminAccessCode !== configuredCode) {
-      res.status(403).json({ error: 'Invalid administrator access code.' });
+    if (!configuredCode) {
+      res.status(403).json({
+        error:
+          'Self-service administrator registration requires ADMIN_ACCESS_CODE to be configured on the server.',
+      });
       return;
     }
-    if (!configuredCode && adminAccessCode !== 'RESOLVE-ADMIN-2026') {
-      res.status(403).json({
-        error: 'Administrator registration requires a valid access code (demo code: RESOLVE-ADMIN-2026).',
-      });
+    if (!adminAccessCode || !timingSafeEqualStrings(adminAccessCode.trim(), configuredCode)) {
+      res.status(403).json({ error: 'Invalid administrator access code.' });
       return;
     }
     assignedRole = 'admin';
@@ -178,7 +230,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     name: cleanName,
     email: cleanEmail,
     role: assignedRole,
-    department: (department ?? 'General Operations').trim() || 'General Operations',
+    department: cleanDepartment,
     createdAt: new Date().toISOString(),
     passwordHash: hashPassword(cleanPassword),
   };
@@ -208,7 +260,7 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/auth/login', (req: Request, res: Response) => {
+app.post('/api/auth/login', authRateLimiter, (req: Request, res: Response) => {
   const { email, password } = req.body as { email?: string; password?: string };
   const cleanEmail = (email ?? '').trim().toLowerCase();
   const cleanPassword = password ?? '';
@@ -387,16 +439,20 @@ app.post('/api/complaints', requireAuth, async (req: AuthenticatedRequest, res: 
   const cleanLocation = (location ?? '').trim();
   const cleanDate = (incidentDate ?? new Date().toISOString().slice(0, 10)).trim();
 
-  if (cleanTitle.length < 5) {
-    res.status(400).json({ error: 'Complaint title must be at least 5 characters.' });
+  if (cleanTitle.length < 5 || cleanTitle.length > 200) {
+    res.status(400).json({ error: 'Complaint title must be between 5 and 200 characters.' });
     return;
   }
-  if (cleanDescription.length < 15) {
-    res.status(400).json({ error: 'Complaint description must be at least 15 characters.' });
+  if (cleanDescription.length < 15 || cleanDescription.length > 4000) {
+    res.status(400).json({ error: 'Complaint description must be between 15 and 4000 characters.' });
     return;
   }
-  if (!cleanLocation) {
-    res.status(400).json({ error: 'Location is required.' });
+  if (!cleanLocation || cleanLocation.length > 150) {
+    res.status(400).json({ error: 'Location is required and must not exceed 150 characters.' });
+    return;
+  }
+  if (!ISO_DATE_REGEX.test(cleanDate)) {
+    res.status(400).json({ error: 'Incident date must use YYYY-MM-DD format.' });
     return;
   }
 
@@ -409,6 +465,10 @@ app.post('/api/complaints', requireAuth, async (req: AuthenticatedRequest, res: 
       return;
     }
     if (attachment.dataBase64) {
+      if (typeof attachment.dataBase64 !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(attachment.dataBase64)) {
+        res.status(400).json({ error: 'Attachment payload is not valid base64 data.' });
+        return;
+      }
       const buf = Buffer.from(attachment.dataBase64, 'base64');
       if (buf.length > 2 * 1024 * 1024) {
         res.status(400).json({ error: 'Attachment size exceeds 2 MB limit.' });
@@ -1311,8 +1371,8 @@ app.get('/api/analytics', requireAuth, requireAdmin, (req: AuthenticatedRequest,
 app.post('/api/assistant/query', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const { question } = req.body as { question?: string };
   const cleanQuestion = (question ?? '').trim();
-  if (!cleanQuestion) {
-    res.status(400).json({ error: 'Please enter a question for the GRIP Intelligence Assistant.' });
+  if (!cleanQuestion || cleanQuestion.length > 1000) {
+    res.status(400).json({ error: 'Question must be between 1 and 1000 characters.' });
     return;
   }
 
@@ -1382,21 +1442,26 @@ app.get('/api/audit-logs', requireAuth, requireAdmin, (_req: AuthenticatedReques
   res.json({ auditLogs: db.auditLogs.slice(0, 120) });
 });
 
-// Malformed JSON and API Error Handler (no stack traces leaked)
-app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
-  if (!req.path.startsWith('/api')) {
-    next(err);
-    return;
-  }
-  if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
-    res.status(400).json({ error: 'Malformed JSON request payload.' });
-    return;
-  }
-  console.error('Unhandled API error:', err);
-  res.status(500).json({ error: 'Internal server error processing request.' });
-});
+  // Malformed JSON and API Error Handler (no stack traces leaked)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api')) {
+      next(err);
+      return;
+    }
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Malformed JSON request payload.' });
+      return;
+    }
+    console.error('Unhandled API error:', err);
+    res.status(500).json({ error: 'Internal server error processing request.' });
+  });
+
+  return app;
+}
 
 async function startServer(): Promise<void> {
+  const app = createApp();
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1418,7 +1483,14 @@ async function startServer(): Promise<void> {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start GRIP AI server:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start GRIP AI server:', err);
+    process.exit(1);
+  });
+}
+

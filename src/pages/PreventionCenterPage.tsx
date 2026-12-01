@@ -78,6 +78,15 @@ export function PreventionCenterPage() {
     loadAll();
   }, []);
 
+  useEffect(() => {
+    if (!modalOpen) return undefined;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setModalOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen]);
+
   async function updateStatus(id: string, status: PreventionStatus) {
     setBanner(null);
     try {
@@ -236,13 +245,20 @@ export function PreventionCenterPage() {
       )}
 
       {banner && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900"
+        >
           {banner}
         </div>
       )}
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+        <div
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+        >
           {error}
         </div>
       )}
@@ -409,30 +425,33 @@ export function PreventionCenterPage() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
           role="dialog"
-          aria-label="Assign Preventive Action"
+          aria-modal="true"
+          aria-labelledby="create-pa-title"
         >
           <form
             onSubmit={createAction}
             className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-xl"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="font-display text-base font-bold text-slate-950">
+              <h3 id="create-pa-title" className="font-display text-base font-bold text-slate-950">
                 Assign Long-Term Preventive Action
               </h3>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="rounded p-1 text-slate-500 hover:bg-slate-100"
+                aria-label="Close assign preventive action dialog"
+                className="rounded p-1 text-slate-600 hover:bg-slate-100"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label htmlFor="pa-cluster" className="block text-xs font-medium text-slate-700">
                 Target Root Cause Cluster
               </label>
               <select
+                id="pa-cluster"
                 value={clusterId}
                 onChange={(e) => handleClusterSelect(e.target.value)}
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 text-xs"
@@ -446,35 +465,42 @@ export function PreventionCenterPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">Action Title</label>
+              <label htmlFor="pa-title" className="block text-xs font-medium text-slate-700">
+                Action Title
+              </label>
               <input
+                id="pa-title"
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Install inline UPS on South Annex PoE switch"
-                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs focus:border-slate-900"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label htmlFor="pa-desc" className="block text-xs font-medium text-slate-700">
                 Systemic Execution Plan
               </label>
               <textarea
+                id="pa-desc"
                 rows={3}
                 required
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Describe permanent architectural or process changes..."
-                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs focus:border-slate-900"
               />
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700">Department</label>
+                <label htmlFor="pa-dept" className="block text-xs font-medium text-slate-700">
+                  Department
+                </label>
                 <input
+                  id="pa-dept"
                   type="text"
                   required
                   value={department}
@@ -483,8 +509,11 @@ export function PreventionCenterPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Lead Owner</label>
+                <label htmlFor="pa-owner" className="block text-xs font-medium text-slate-700">
+                  Lead Owner
+                </label>
                 <input
+                  id="pa-owner"
                   type="text"
                   required
                   value={ownerName}
@@ -494,8 +523,11 @@ export function PreventionCenterPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Target Date</label>
+                <label htmlFor="pa-date" className="block text-xs font-medium text-slate-700">
+                  Target Date
+                </label>
                 <input
+                  id="pa-date"
                   type="date"
                   required
                   value={targetDate}
@@ -506,8 +538,11 @@ export function PreventionCenterPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">Priority</label>
+              <label htmlFor="pa-priority" className="block text-xs font-medium text-slate-700">
+                Priority
+              </label>
               <select
+                id="pa-priority"
                 value={priority}
                 onChange={(e) => setPriority(e.target.value as ComplaintPriority)}
                 className="mt-1 w-full rounded border border-slate-300 bg-white px-3 py-2 text-xs"
