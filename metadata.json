@@ -1,0 +1,6 @@
+{
+  "name": "ResolveCore",
+  "description": "Grievance Root Cause Intelligence and Repeat Complaint Prevention Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,484 @@
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Flame,
+  ShieldAlert,
+  TrendingUp,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import type { AnalyticsSummary, ComplaintCategory } from '../types';
+import type { AppRoute } from '../components/LayoutShell';
+
+const AdminChartsPanel = lazy(() => import('../components/AdminChartsPanel'));
+
+const HEATMAP_CATEGORIES: ComplaintCategory[] = [
+  'Infrastructure',
+  'Technical Issues',
+  'Transport',
+  'Security',
+  'Administration',
+];
+
+const DEPARTMENTS = [
+  'All',
+  'Facilities & Engineering',
+  'IT & Network Systems',
+  'Campus & Fleet Transit',
+  'Administration & Records',
+  'Physical Security',
+];
+
+function getHeatCellClass(count: number): string {
+  if (count === 0) return 'bg-slate-50 text-slate-400';
+  if (count === 1) return 'bg-slate-200 text-slate-800';
+  if (count === 2) return 'bg-orange-100 text-orange-900 font-semibold';
+  return 'bg-red-100 text-red-900 font-bold';
+}
+
+export function AdminDashboardPage({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
+  const { authFetch } = useAuth();
+  const [data, setData] = useState<AnalyticsSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [heatmapDept, setHeatmapDept] = useState('All');
+  const [heatmapCat, setHeatmapCat] = useState('All');
+  const [escalating, setEscalating] = useState(false);
+  const [escalationNotice, setEscalationNotice] = useState<string | null>(null);
+
+  const loadAnalytics = useCallback(
+    async (dept: string, cat: string) => {
+      setError(null);
+      try {
+        const params = new URLSearchParams();
+        if (dept !== 'All') params.set('department', dept);
+        if (cat !== 'All') params.set('category', cat);
+        const res = await authFetch(`/api/analytics?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Failed to load analytics.');
+        setData(json as AnalyticsSummary);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to fetch analytics.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [authFetch]
+  );
+
+  useEffect(() => {
+    loadAnalytics(heatmapDept, heatmapCat);
+  }, [heatmapDept, heatmapCat, loadAnalytics]);
+
+  async function runEscalations() {
+    setEscalating(true);
+    setEscalationNotice(null);
+    try {
+      const res = await authFetch('/api/escalations/run', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Escalation sweep failed.');
+      setEscalationNotice(
+        json.newlyEscalatedCount > 0
+          ? `Escalated ${json.newlyEscalatedCount} overdue grievance(s) (${json.overdueCount} total overdue SLA tickets).`
+          : `Escalation sweep complete: ${json.overdueCount} overdue ticket(s) already flagged at current SLA level.`
+      );
+      await loadAnalytics(heatmapDept, heatmapCat);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to run escalation sweep.');
+    } finally {
+      setEscalating(false);
+    }
+  }
+
+  if (loading && !data) {
+    return (
+      <div className="space-y-6">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+            <div key={i} className="h-24 animate-pulse rounded-lg border border-slate-200 bg-white" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="h-80 animate-pulse rounded-lg border border-slate-200 bg-white" />
+          <div className="h-80 animate-pulse rounded-lg border border-slate-200 bg-white" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error && !data) {
+    return (
+      <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+        {error}
+      </div>
+    );
+  }
+
+  if (!data) return null;
+
+  const { kpis, sentimentBreakdown } = data;
+
+  return (
+    <div className="space-y-6">
+      {/* Recurrence + SLA Escalation Action Bar */}
+      <div className="flex flex-col justify-between gap-3 rounded-lg border border-slate-200 bg-white px-5 py-4 sm:flex-row sm:items-center">
+        <div className="flex items-start gap-3">
+          <AlertTriangle
+            className={`mt-0.5 h-5 w-5 shrink-0 ${
+              kpis.activeRecurrenceAlerts > 0 || kpis.overdueComplaints > 0
+                ? 'text-red-700'
+                : 'text-slate-600'
+            }`}
+            aria-hidden="true"
+          />
+          <div>
+            <p className="text-sm font-semibold text-slate-950">
+              {kpis.activeRecurrenceAlerts} Active Recurrence Alert(s) · {kpis.overdueComplaints}{' '}
+              Overdue Ticket(s) · {kpis.escalatedComplaints} Escalated
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Automated SLA sweep flags overdue Critical (24h), High (72h), and standard tickets
+              for immediate administrative escalation.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={runEscalations}
+            disabled={escalating}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Flame className="h-3.5 w-3.5 text-red-700" aria-hidden="true" />
+            {escalating ? 'Checking SLA…' : 'Run Escalation Check'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('root-causes')}
+            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+          >
+            Inspect Clusters
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {escalationNotice && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+          {escalationNotice}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800">
+          {error}
+        </div>
+      )}
+
+      {/* KPI Grid (Widgets 1-6 + Widget 12 + Escalations) */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">1. Total Complaints</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-950 tabular-nums">
+            {kpis.totalComplaints}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">All departments</p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">2. Resolved Complaints</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+            {kpis.resolvedComplaints}
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.totalComplaints
+              ? Math.round((kpis.resolvedComplaints / kpis.totalComplaints) * 100)
+              : 0}
+            % closure rate
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">3. Pending Complaints</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-orange-700 tabular-nums">
+            {kpis.pendingComplaints}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Active queue</p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">4. Critical Complaints</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-red-700 tabular-nums">
+            {kpis.criticalComplaints}
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.escalatedComplaints} escalated
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">5. Repeat Complaint %</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-red-700 tabular-nums">
+            {kpis.repeatRatePercent}%
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.repeatedComplaints} linked to clusters
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">6. Avg Resolution Time</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-950 tabular-nums">
+            {kpis.avgResolutionHours}h
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.overallPreventionEffectiveness}% prevention efficacy
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">12. User Satisfaction Score</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-950 tabular-nums">
+            {kpis.userSatisfactionScore}/5
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.satisfactionPercent}% across {kpis.feedbackCount} ratings
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <p className="text-xs font-medium text-slate-500">Sentiment &amp; Frustration</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-950 tabular-nums">
+            {sentimentBreakdown.avgFrustration}/100
+          </p>
+          <p className="mt-1 text-xs text-slate-500 tabular-nums">
+            {sentimentBreakdown.negative} Neg · {sentimentBreakdown.neutral} Neu ·{' '}
+            {sentimentBreakdown.positive} Pos
+          </p>
+        </div>
+      </div>
+
+      {/* Lazy-Loaded Charts (Widgets 7, 8, 9, 10) */}
+      <Suspense
+        fallback={
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="h-80 animate-pulse rounded-lg border border-slate-200 bg-white" />
+            <div className="h-80 animate-pulse rounded-lg border border-slate-200 bg-white" />
+          </div>
+        }
+      >
+        <AdminChartsPanel data={data} onNavigate={onNavigate} />
+      </Suspense>
+
+      {/* Department Performance Scorecard (Feature H) */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-950">
+              Department Performance Scorecard
+            </h2>
+            <p className="text-xs text-slate-500">
+              Fair comparison across average resolution time, open backlog, repeat frequency, and
+              preventive task completion
+            </p>
+          </div>
+          <span className="font-mono text-xs text-slate-500">Composite Index / 100</span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2.5 pr-4 font-semibold">Department</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Total</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Pending</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Avg Resolution</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Repeat Freq</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Preventive Completion</th>
+                <th className="py-2.5 pl-4 text-right font-semibold">Score</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {data.departmentScorecard.map((row) => (
+                <tr key={row.department} className="hover:bg-slate-50/70">
+                  <td className="py-2.5 pr-4 font-medium text-slate-900 whitespace-nowrap">
+                    {row.department}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.total}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-orange-700 tabular-nums">
+                    {row.pending}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.avgHours}h</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-red-700 tabular-nums">
+                    {row.repeatFrequencyPercent}%
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono text-emerald-700 tabular-nums">
+                    {row.preventiveCompletionPercent}%
+                  </td>
+                  <td className="py-2.5 pl-4 text-right font-mono font-bold text-slate-950 tabular-nums">
+                    {row.score}/100
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Widget 11: Predictive Complaint Analytics (Feature G) */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5">
+            <TrendingUp className="mt-0.5 h-4 w-4 text-slate-700 shrink-0" aria-hidden="true" />
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-950">
+                11. High-Risk Recurring Issues &amp; Predictive Trend Estimates
+              </h2>
+              <p className="text-xs text-slate-500">
+                Early warnings derived from category growth velocity and repeat ratios.{' '}
+                <span className="font-semibold text-slate-700">
+                  Statistical estimates only — not guaranteed outcomes.
+                </span>
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 whitespace-nowrap">
+            <ShieldAlert className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+            Forecast Estimate
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {data.predictiveAnalytics.slice(0, 6).map((item) => (
+            <div
+              key={item.category}
+              className="rounded-md border border-slate-200 bg-slate-50 p-4 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display font-semibold text-slate-950">{item.category}</span>
+                <span
+                  className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                    item.estimatedRiskLevel === 'High Risk'
+                      ? 'border-red-200 bg-red-50 text-red-800'
+                      : item.estimatedRiskLevel === 'Elevated'
+                      ? 'border-orange-200 bg-orange-50 text-orange-800'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  {item.estimatedRiskLevel}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center gap-4 font-mono text-slate-700 tabular-nums">
+                <span>Est. Risk: {item.estimatedRecurrenceProbability}%</span>
+                <span>
+                  Trend: {item.growthPercent >= 0 ? `+${item.growthPercent}%` : `${item.growthPercent}%`}
+                </span>
+              </div>
+              <p className="mt-2 leading-relaxed text-slate-600">{item.earlyWarning}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Filterable Location Heatmap (Feature N) */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <div className="mb-4 flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-950">
+              Geographic &amp; Location Complaint Heatmap
+            </h2>
+            <p className="text-xs text-slate-500">
+              Filter by department or category to pinpoint affected buildings, routes, and digital
+              zones
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Filter heatmap by department"
+              value={heatmapDept}
+              onChange={(e) => setHeatmapDept(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+            >
+              {DEPARTMENTS.map((d) => (
+                <option key={d} value={d}>
+                  Dept: {d}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter heatmap by category"
+              value={heatmapCat}
+              onChange={(e) => setHeatmapCat(e.target.value)}
+              className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+            >
+              <option value="All">Category: All</option>
+              {HEATMAP_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  Category: {c}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onNavigate('complaints')}
+              className="font-medium text-slate-900 hover:underline whitespace-nowrap"
+            >
+              Open Ledger
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2.5 pr-4 font-medium">Location / Zone</th>
+                {HEATMAP_CATEGORIES.map((cat) => (
+                  <th key={cat} className="px-3 py-2.5 text-center font-medium whitespace-nowrap">
+                    {cat}
+                  </th>
+                ))}
+                <th className="py-2.5 pl-4 text-right font-medium">Total</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {data.heatmapData.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-slate-500">
+                    No complaints recorded for this department/category filter combination.
+                  </td>
+                </tr>
+              ) : (
+                data.heatmapData.map((row) => (
+                  <tr key={row.location} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 pr-4 font-medium text-slate-900 whitespace-nowrap">
+                      {row.location}
+                    </td>
+                    {HEATMAP_CATEGORIES.map((cat) => {
+                      const count = row.categories[cat] ?? 0;
+                      return (
+                        <td key={cat} className="px-2 py-2 text-center">
+                          <span
+                            className={`inline-block min-w-8 rounded px-2 py-1 font-mono text-xs tabular-nums ${getHeatCellClass(
+                              count
+                            )}`}
+                          >
+                            {count}
+                          </span>
+                        </td>
+                      );
+                    })}
+                    <td className="py-2.5 pl-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                      {row.total}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
